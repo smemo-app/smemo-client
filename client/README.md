@@ -10,7 +10,7 @@ auf die Audio-Geräte des Hosts haben.
 | Betrieb | Start | Zugang |
 |---|---|---|
 | **Eigenständiges Programm** (empfohlen für Anwender) | Startmenü „Smemo Aufnahme“ bzw. `smemo-recorder` | beim ersten Start eintragen, danach gespeichert |
-| **Im Projekt** (Entwicklung/Debug) | `scripts/gui.cmd`, Launcher → „Aufnahme-Fenster“ | `.env` / `SMEMO_API` + `SMEMO_TOKEN` |
+| **Im Projekt** (Entwicklung/Debug) | `scripts/gui.cmd` / Launcher im Repo `smemo-server` | `.env` / `SMEMO_API` + `SMEMO_TOKEN` |
 
 ### Eigenständiges Programm + Installer
 
@@ -90,7 +90,7 @@ python -m smemo_client gui --settings     # Einrichtung/Änderung der Verbindung
 ```
 
 Das Fenster (`smemo_client/gui.py`, Tkinter mit Sun-Valley-Design) verbindet sich
-mit dem Backend (startet es im Projektordner bei Bedarf über `scripts/start.ps1`), listet Mikrofone,
+mit dem Backend (startet es in einem Projektordner – Repo `smemo-server` – bei Bedarf über `scripts/start.ps1`), listet Mikrofone,
 Ausgänge und Anwendungen und bietet:
 
 * **Hinzufügen** von Mikrofonen, **Ausgängen** (Loopback) und **Programmen**
@@ -106,8 +106,9 @@ Englisch, Französisch, Italienisch, … `gsw` wird serverseitig auf Deutsch mit
 Mundart-Prompt abgebildet; die erkannte Sprache samt Dialekt-Einschätzung steht
 danach auf der Session-Seite.
 
-Beim Doppelklick-Start übernimmt `scripts/gui.cmd`/`scripts/gui.ps1` im Projektordner die Einrichtung
-(`.venv-client`, Backend, Token, optionales `proc-tap` für Programm-Audio).
+Die Projekt-Startskripte (`scripts/gui.cmd`/`scripts/gui.ps1`, `.venv-client`, Backend,
+Token, optionales `proc-tap`) liegen im Repo `smemo-server`. Im eigenständigen
+Betrieb richtet der Installer bzw. der Einstellungsdialog alles ein.
 
 ### Programm-Audio (nur Windows)
 
