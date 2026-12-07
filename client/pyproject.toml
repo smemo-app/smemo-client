@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smemo-client"
+version = "0.5.3"
+description = "Eigenständiger Aufnahme-Client für Smemo (Mikrofon + WASAPI-Loopback/Systemaudio)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "httpx>=0.27",
+    "numpy>=1.26",
+    "soundcard>=0.4.3; sys_platform == 'win32' or sys_platform == 'linux'",
+    # Modernes Tk-Design (Sun Valley). Fehlt es, nutzt die GUI ihr Flat-Fallback.
+    "sv-ttk>=2.6",
+]
+
+[project.optional-dependencies]
+mic = ["sounddevice>=0.4.6"]
+# Prozess-Audio (nur Windows): Ton einer einzelnen Anwendung, z. B. Teams.
+apps = ["proc-tap>=1.0; sys_platform == 'win32'"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+smemo-client = "smemo_client.cli:main"
+
+[project.gui-scripts]
+# Eigenständiges Programm: `smemo-recorder` startet die Oberfläche (unter Windows
+# ohne Konsolenfenster, weil gui-scripts pythonw nutzen).
+smemo-recorder = "smemo_client.gui:main"
+
+[tool.setuptools]
+packages = ["smemo_client", "smemo_client.capture"]
+
+[tool.setuptools.package-data]
+# Logo für Fenster-/Taskleisten-Symbol (Tk liest PNG) und für Verknüpfungen (ICO).
+smemo_client = ["assets/*.png", "assets/*.ico"]

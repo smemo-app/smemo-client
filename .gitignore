@@ -1,0 +1,30 @@
+# --- Python ----------------------------------------------------------------
+.venv/
+.venv-client/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Laufzeitdaten (lokale Aufnahmen) --------------------------------------
+recordings/
+*.pcm
+
+# --- Secrets / lokale Konfiguration ----------------------------------------
+.env
+.env.*
+*.secret
+*.token
+recorder.json
+gui-preferences.json
+*.log
+
+# --- Editor / OS -----------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

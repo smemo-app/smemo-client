@@ -1,0 +1,159 @@
+# Smemo Client (nativ)
+
+Nimmt **Mikrofon** und/oder **Systemaudio** (WASAPI-Loopback unter Windows,
+PulseAudio-Monitor unter Linux) auf und streamt PCM-Chunks an die Smemo-API.
+Der Client läuft bewusst **nativ** (nicht in Docker), weil Container keinen Zugriff
+auf die Audio-Geräte des Hosts haben.
+
+## Zwei Betriebsarten
+
+| Betrieb | Start | Zugang |
+|---|---|---|
+| **Eigenständiges Programm** (empfohlen für Anwender) | Startmenü „Smemo Aufnahme“ bzw. `smemo-recorder` | beim ersten Start eintragen, danach gespeichert |
+| **Im Projekt** (Entwicklung/Debug) | `scripts/gui.cmd`, Launcher → „Aufnahme-Fenster“ | `.env` / `SMEMO_API` + `SMEMO_TOKEN` |
+
+### Eigenständiges Programm + Installer
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\install.ps1    # Windows
+./installer/install.sh                                            # Linux/macOS
+```
+
+Der Installer legt eine eigene Python-Umgebung im Benutzerprofil an
+(`%LOCALAPPDATA%\SmemoRecorder` bzw. `~/.local/share/SmemoRecorder`), installiert
+`smemo-client` hinein und erzeugt einen Start-Eintrag. Kein Admin-Recht nötig.
+Details: [`installer/README.md`](../installer/README.md).
+
+**Erster Start:** Dialog für **Server-Adresse**, **Zugangs-Token** (Pflicht) und –
+optional – **Benutzername + Passwort**, wenn Aufnahmen einem Benutzerkonto
+zugeordnet werden sollen.
+
+* Adresse: `http://192.168.1.20:8080` (oder `https://…` hinter Caddy)
+* Zugangs-Token: **immer erforderlich**; steht auf dem Server in der `.env`
+  (`SMEMO_API_TOKEN`)
+* Benutzerkonto (optional): das Passwort wird **nicht** gespeichert – nur die
+  Anmelde-Sitzung (Bearer). Läuft die Sitzung ab, meldet sich das Programm erneut.
+
+Gespeichert wird in:
+
+| System | Datei |
+|---|---|
+| Windows | `%APPDATA%\Smemo\recorder.json` (Aufnahmen: `…\Smemo\recordings`) |
+| macOS | `~/Library/Application Support/Smemo/recorder.json` |
+| Linux | `~/.config/smemo/recorder.json` (`$XDG_CONFIG_HOME`) |
+
+Überschreiben: `SMEMO_RECORDER_CONFIG=<Pfad>`. Umgebungsvariablen `SMEMO_API` /
+`SMEMO_TOKEN` haben **Vorrang** – so startet der Launcher das Fenster zum Debuggen.
+Änderungen im Fenster über den Knopf **Einstellungen** (oder `smemo-recorder --settings`).
+
+## Installation im Projekt (Entwicklung)
+
+```powershell
+python -m venv .venv-client
+.\.venv-client\Scripts\python.exe -m pip install -e client
+```
+
+## Befehle
+
+```powershell
+# Geräte auflisten (inkl. Loopback-Geräte)
+python -m smemo_client devices
+
+# Backend-Erreichbarkeit prüfen
+python -m smemo_client health --api http://127.0.0.1:8080
+
+# Aufnahme: Mikro + System getrennt (empfohlen)
+python -m smemo_client record --source split --title "Weekly" --live --speakers 3
+
+# Nur Systemaudio / nur Mikro / beides gemischt
+python -m smemo_client record --source system
+python -m smemo_client record --source mic
+python -m smemo_client record --source mixed
+
+# Zeitlich begrenzt (z. B. 60 s), ohne Upload (nur lokale WAV-Datei)
+python -m smemo_client record --source split --duration 60 --no-upload --out-dir .\recordings
+
+# Datei-Upload (mit Sprecher-Vorgabe, 0 = automatisch)
+python -m smemo_client upload C:\pfad\meeting.m4a --title "Kunde XY" --speakers 2
+
+# Ohne Audio-Hardware testen: WAV-Datei "live" einspielen
+python -m smemo_client record --simulate C:\pfad\test.wav --source mic --duration 6
+```
+
+## Aufnahme-Fenster (GUI)
+
+```powershell
+smemo-recorder                       # installiertes Programm (ohne Konsole)
+python -m smemo_client gui           # Fenster mit Quellenauswahl und Pegeln
+python -m smemo_client gui --no-preview   # ohne automatische Pegel-Vorschau
+python -m smemo_client gui --settings     # Einrichtung/Änderung der Verbindung
+```
+
+Das Fenster (`smemo_client/gui.py`, Tkinter mit Sun-Valley-Design) verbindet sich
+mit dem Backend (startet es im Projektordner bei Bedarf über `scripts/start.ps1`), listet Mikrofone,
+Ausgänge und Anwendungen und bietet:
+
+* **Hinzufügen** von Mikrofonen, **Ausgängen** (Loopback) und **Programmen**
+  (Prozess-Audio, nur Windows – erkennt z. B. Teams); mehrere Einträge je Gruppe
+  werden gemischt, Mikrofon und System/Programm bleiben getrennte Spuren,
+* **Pegelanzeige** je Quelle als runder Balken mit Spitzenhalter und dB-Wert
+  (Vorhören im Leerlauf, live während der Aufnahme),
+* **Start / Pause / Stopp** inklusive Titel, Sprache, Sprecherzahl und Live-Vorschau,
+* helles/dunkles Design: `SMEMO_GUI_THEME=dark`.
+
+Sprache: „automatisch erkennen“ (Standard), Deutsch, **Schweizerdeutsch (Mundart)**,
+Englisch, Französisch, Italienisch, … `gsw` wird serverseitig auf Deutsch mit
+Mundart-Prompt abgebildet; die erkannte Sprache samt Dialekt-Einschätzung steht
+danach auf der Session-Seite.
+
+Beim Doppelklick-Start übernimmt `scripts/gui.cmd`/`scripts/gui.ps1` im Projektordner die Einrichtung
+(`.venv-client`, Backend, Token, optionales `proc-tap` für Programm-Audio).
+
+### Programm-Audio (nur Windows)
+
+```powershell
+.\.venv-client\Scripts\python.exe -m pip install "client[apps]"   # proc-tap
+```
+
+`proc-tap` nutzt WASAPI-Process-Loopback (Windows 10 2004+, 48 kHz/Stereo wird auf
+16 kHz/Mono gewandelt). Fehlt das Paket, blendet die GUI nur die Programm-Auswahl aus.
+
+## Token
+
+Der Token wird per `--token` oder Umgebungsvariable `SMEMO_TOKEN` übergeben:
+
+```powershell
+$env:SMEMO_TOKEN = "<dein Token>"
+```
+
+Das **installierte Programm** merkt sich Adresse und Zugang in
+`recorder.json` (siehe oben); `--config <Pfad>` bzw. `SMEMO_RECORDER_CONFIG`
+wählt eine andere Datei.
+
+## Aufnahmequellen
+
+| `--source` | Spuren | Sprecherlogik im Backend |
+|---|---|---|
+| `mic` | Mikrofon | eine Spur → „Ich“ |
+| `system` | Systemaudio | Diarization aller Stimmen |
+| `split` | Mikro **und** System getrennt | Mikro = „Ich“, System = Diarization |
+| `mix` | Mikro + System gemischt | Diarization auf dem Mix |
+
+`split` ist der Standard, weil die Sprecherzuordnung damit am stabilsten ist
+(lokale Stimme ist eindeutig, Remote-Stimmen werden getrennt).
+
+## Sprecherzahl vorgeben
+
+Mit `--speakers N` (bzw. `scripts/record.ps1 -Speakers N`) sagst du dem Backend vorab, wie
+viele Personen sprechen – **dich eingerechnet**. Das ist der stärkste Hebel für eine
+stabile Sprechertrennung. `0`/weglassen = automatische Erkennung. Bei `--source split`
+wird die Zahl für die System-Spur um eins reduziert (Mikrofon gilt als „Ich“).
+
+## Chunk-Protokoll
+
+* Format: `int16` little-endian, mono, 16 kHz
+* Chunk-Größe: 5 s (`--chunk-seconds`), Upload per `POST /api/capture/sessions/{id}/chunks?track=&seq=`
+* `seq` ist monoton; bei Konflikt (409) bricht der Client mit Fehlermeldung ab
+  (kein stilles Verwerfen von Audio)
+* Lokales Backup: jede Spur wird zusätzlich als `.pcm` und am Ende als `.wav` unter
+  `--out-dir` gespeichert (Standard: `./recordings/<session>/`)

@@ -1,0 +1,141 @@
+"""Tests für die Konfiguration des eigenständigen Aufnahme-Clients."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+CLIENT_ROOT = Path(__file__).resolve().parents[1]
+if str(CLIENT_ROOT) not in sys.path:
+    sys.path.insert(0, str(CLIENT_ROOT))
+
+from smemo_client import settings as settings_module  # noqa: E402
+from smemo_client.settings import (  # noqa: E402
+    RecorderConfig,
+    config_path,
+    default_config_dir,
+    load_config,
+    needs_setup,
+    normalize_server_url,
+    resolve_config,
+    save_config,
+)
+
+
+def test_normalize_server_url() -> None:
+    assert normalize_server_url("192.168.1.20:8080") == "http://192.168.1.20:8080"
+    assert normalize_server_url(" https://smemo.example.org/ ") == "https://smemo.example.org"
+    assert normalize_server_url("http://[::1]:8080") == "http://[::1]:8080"
+
+
+@pytest.mark.parametrize(
+    "value",
+    (
+        "",
+        "   ",
+        "ftp://host",
+        "http://host/pfad",
+        "http://user:pw@host",
+        "http://host?x=1",
+    ),
+)
+def test_normalize_server_url_rejects_bad_input(value: str) -> None:
+    with pytest.raises(ValueError):
+        normalize_server_url(value)
+
+
+def test_config_roundtrip(tmp_path: Path) -> None:
+    path = tmp_path / "recorder.json"
+    assert load_config(path) == RecorderConfig()  # fehlende Datei = leer
+    config = RecorderConfig(
+        url="http://server:8080",
+        token="zugangs-token",
+        username="anna",
+        session_token="sitzung",
+    )
+    save_config(config, path)
+    loaded = load_config(path)
+    assert loaded.url == "http://server:8080"
+    assert loaded.token == "zugangs-token"
+    assert loaded.username == "anna"
+    assert loaded.session_token == "sitzung"
+    assert loaded.source == "file"
+    assert loaded.mode == "session"
+    assert loaded.configured is True
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_broken_config_is_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "recorder.json"
+    path.write_text("{kaputt", encoding="utf-8")
+    assert load_config(path) == RecorderConfig()
+
+
+def test_config_with_bom_is_read(tmp_path: Path) -> None:
+    """Editor/Notepad schreiben UTF-8 mit BOM – die Einrichtung darf nicht verloren gehen."""
+    path = tmp_path / "recorder.json"
+    path.write_text(
+        '\ufeff{"url": "http://server:8080", "token": "t"}', encoding="utf-8"
+    )
+    config = load_config(path)
+    assert config.url == "http://server:8080"
+    assert config.token == "t"
+
+
+def test_env_has_priority_over_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "recorder.json"
+    save_config(
+        RecorderConfig(
+            url="http://datei:1", token="datei-token", session_token="sitzung", username="anna"
+        ),
+        path,
+    )
+    monkeypatch.setenv("SMEMO_API", "http://127.0.0.1:9000/")
+    monkeypatch.setenv("SMEMO_TOKEN", "env-token")
+    monkeypatch.delenv("SMEMO_USER", raising=False)
+
+    resolved = resolve_config(path)
+    assert resolved.url == "http://127.0.0.1:9000"
+    assert resolved.token == "env-token"
+    assert resolved.username == "anna"  # aus der Datei übernommen
+    assert resolved.session_token == ""  # Token hat Vorrang vor der Sitzung
+    assert resolved.source == "env"
+
+
+def test_env_without_token_keeps_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "recorder.json"
+    save_config(RecorderConfig(url="http://datei:1", session_token="sitzung"), path)
+    monkeypatch.setenv("SMEMO_API", "http://127.0.0.1:9000")
+    monkeypatch.delenv("SMEMO_TOKEN", raising=False)
+    resolved = resolve_config(path)
+    assert resolved.session_token == "sitzung"
+    assert resolved.url == "http://127.0.0.1:9000"
+
+
+def test_config_path_can_be_redirected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = tmp_path / "profil" / "recorder.json"
+    monkeypatch.setenv("SMEMO_RECORDER_CONFIG", str(target))
+    assert config_path() == target.resolve()
+    assert default_config_dir() == target.resolve().parent
+
+
+def test_default_config_dir_per_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SMEMO_RECORDER_CONFIG", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setattr(settings_module.sys, "platform", "win32")
+    assert default_config_dir() == tmp_path / "appdata" / "Smemo"
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(settings_module.sys, "platform", "linux")
+    assert default_config_dir() == tmp_path / "xdg" / "smemo"
+
+
+def test_needs_setup_only_without_address() -> None:
+    assert needs_setup(RecorderConfig()) is True
+    assert needs_setup(RecorderConfig(url="http://server:8080")) is False

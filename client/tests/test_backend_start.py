@@ -1,0 +1,79 @@
+"""Tests für den lokalen Backend-Start aus dem Aufnahme-Fenster.
+
+Auf Linux/macOS wurde vorher immer ``start.ps1`` (PowerShell) aufgerufen – das
+konnte dort nie funktionieren. Jetzt entscheidet ``backend_start_command``
+plattformgerecht, und ``backend_failure_hint`` nennt den nächsten Schritt.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+CLIENT_ROOT = Path(__file__).resolve().parents[1]
+if str(CLIENT_ROOT) not in sys.path:
+    sys.path.insert(0, str(CLIENT_ROOT))
+
+from smemo_client.gui import backend_failure_hint, backend_start_command  # noqa: E402
+
+
+def _project(tmp_path: Path) -> Path:
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    return tmp_path
+
+
+def test_linux_uses_docker_access_script(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    access = root / "scripts" / "docker-access.sh"
+    access.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    command = backend_start_command(root, windows=False)
+    assert command == ["bash", str(access), "run", "compose", "up", "-d"]
+
+
+def test_windows_uses_start_script(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    script = root / "scripts" / "start.ps1"
+    script.write_text("# start\n", encoding="utf-8")
+    command = backend_start_command(root, windows=True)
+    assert command is not None
+    assert command[:5] == ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+    assert str(script) in command
+    assert "-NoBrowser" in command
+
+
+def test_without_project_root_no_command() -> None:
+    assert backend_start_command(None) is None
+
+
+def test_without_scripts_no_command(tmp_path: Path) -> None:
+    (tmp_path / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    assert backend_start_command(tmp_path, windows=False) is None
+    assert backend_start_command(tmp_path, windows=True) is None
+
+
+def test_failure_hint_explains_socket_permission() -> None:
+    hint = backend_failure_hint(
+        "permission denied while trying to connect to the Docker daemon socket"
+    )
+    assert "docker-access.sh fix" in hint
+
+
+def test_failure_hint_explains_sg_terminal() -> None:
+    assert "docker-access.sh fix" in backend_failure_hint("sg: cannot open terminal")
+
+
+def test_failure_hint_explains_daemon() -> None:
+    assert "Docker-Daemon läuft nicht" in backend_failure_hint(
+        "Cannot connect to the Docker daemon at unix:///var/run/docker.sock"
+    )
+
+
+def test_failure_hint_explains_missing_token() -> None:
+    assert "SMEMO_API_TOKEN" in backend_failure_hint(
+        "Set SMEMO_API_TOKEN in the .env file (pre-secret)"
+    )
+
+
+def test_failure_hint_is_empty_when_unknown() -> None:
+    assert backend_failure_hint("irgendwas anderes") == ""
