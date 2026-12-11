@@ -59,7 +59,7 @@ Details: [`installer/README.md`](installer/README.md)
 
 ```powershell
 python -m venv .venv-client
-.\.venv-client\Scripts\python.exe -m pip install -e "client[mic,apps,dev]"
+.\.venv-client\Scripts\python.exe -m pip install -e "./client[mic,apps,dev]"
 .\.venv-client\Scripts\python.exe -m smemo_client gui
 ```
 
@@ -67,7 +67,7 @@ python -m venv .venv-client
 
 ```bash
 python3 -m venv .venv-client
-.venv-client/bin/python -m pip install -e 'client[mic,dev]'
+.venv-client/bin/python -m pip install -e './client[mic,dev]'
 .venv-client/bin/python -m smemo_client gui
 ```
 
@@ -102,7 +102,7 @@ Gespeichert wird unter `%APPDATA%\Smemo\recorder.json` (Windows),
 ## Tests
 
 ```bash
-python -m pip install -e "client[dev]"
+python -m pip install -e "./client[dev]"
 python -m pytest            # testpaths = client/tests
 ```
 

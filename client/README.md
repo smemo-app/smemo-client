@@ -81,7 +81,7 @@ Schritt für Schritt für **Windows und Linux** (installieren, prüfen, Fehler d
 
 ```powershell
 python -m venv .venv-client
-.\.venv-client\Scripts\python.exe -m pip install -e client
+.\.venv-client\Scripts\python.exe -m pip install -e ./client
 ```
 
 ## Befehle
@@ -144,7 +144,7 @@ Betrieb richtet der Installer bzw. der Einstellungsdialog alles ein.
 ### Programm-Audio (nur Windows)
 
 ```powershell
-.\.venv-client\Scripts\python.exe -m pip install "client[apps]"   # proc-tap
+.\.venv-client\Scripts\python.exe -m pip install "./client[apps]"   # proc-tap
 ```
 
 `proc-tap` nutzt WASAPI-Process-Loopback (Windows 10 2004+, 48 kHz/Stereo wird auf

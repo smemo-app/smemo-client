@@ -29,7 +29,16 @@ jobs:
       - name: Abhaengigkeiten
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "client[mic,dev]"
+          python -m pip install "./client[mic,dev]" 2>&1 | tee pip-install.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: pip-Protokoll bei Fehler sichern
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pip-install-log
+          path: pip-install.log
+          if-no-files-found: ignore
       - name: pytest
         run: python -m pytest -q
 
@@ -58,7 +67,7 @@ jobs:
       - name: Abhaengigkeiten
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "client[mic,apps,dev]" pyinstaller
+          python -m pip install "./client[mic,apps,dev]" pyinstaller
 
       - name: Ordner-Paket bauen
         run: python packaging/build.py

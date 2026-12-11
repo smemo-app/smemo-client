@@ -38,7 +38,7 @@ powershell -ExecutionPolicy Bypass -File packaging\smoke-test.ps1
 ```bash
 python3 -m venv .build-venv
 . .build-venv/bin/activate
-pip install "client[mic,dev]" pyinstaller
+pip install "./client[mic,dev]" pyinstaller
 python packaging/build.py            # dist/SmemoAufnahme + dist/*.tar.gz
 ./packaging/smoke-test.sh            # braucht xvfb (sudo apt install xvfb)
 ```
