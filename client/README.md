@@ -24,6 +24,21 @@ Der Installer legt eine eigene Python-Umgebung im Benutzerprofil an
 `smemo-client` hinein und erzeugt einen Start-Eintrag. Kein Admin-Recht nötig.
 Details: [`installer/README.md`](../installer/README.md).
 
+### Fertige Pakete ohne Python (portabel)
+
+Unter [Releases](https://github.com/smemo-app/smemo-client/releases/latest)
+liegen fertige Pakete – ohne Python auf dem Zielrechner:
+
+* `SmemoAufnahme-windows-x64.zip` – Ordner mit `SmemoAufnahme.exe` (schneller Start)
+* `SmemoAufnahme-windows-x64-einzeldatei.zip` – **eine** EXE zum Draufklicken
+* `SmemoAufnahme-linux-x64.tar.gz` – entpacken, `./SmemoAufnahme` starten
+
+Entpacken und starten genügt: keine Installation, kein Admin-Recht. Die Pakete
+sind portabel und legen Adresse/Zugang, Aufnahmen und Protokoll in `data/`
+neben dem Programm ab. Bau und Automatik (GitHub Actions, Release bei Tag `v*`):
+[`packaging/README.md`](../packaging/README.md).
+
+
 **Erster Start:** Dialog für **Server-Adresse**, **Zugangs-Token** (Pflicht) und –
 optional – **Benutzername + Passwort**, wenn Aufnahmen einem Benutzerkonto
 zugeordnet werden sollen.

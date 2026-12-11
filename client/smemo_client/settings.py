@@ -14,6 +14,12 @@ deshalb im Benutzerprofil:
 2. Benutzer-Konfiguration (Datei oben),
 3. sonst: Einrichtungsdialog beim ersten Start.
 
+**Portables Paket (EXE):** Liegt neben der EXE die Datei ``portable.txt`` (oder
+ist ``SMEMO_PORTABLE=1`` gesetzt), liegen Einstellungen, Aufnahmen und Protokoll
+im Ordner ``data`` **neben dem Programm** – ohne Spuren im Benutzerprofil. Ist
+dieser Ordner nicht beschreibbar (z. B. unter ``Program Files``), gilt wieder
+das Benutzerprofil. ``SMEMO_RECORDER_CONFIG`` hat immer Vorrang.
+
 Der Token wird nur lokal gespeichert (Dateirechte 0600, best effort).
 """
 
@@ -35,14 +41,79 @@ ENV_CONFIG = "SMEMO_RECORDER_CONFIG"
 ENV_ROOT = "SMEMO_ROOT"
 #: Pfad zu einem CA-Bundle (PEM) – für Server mit eigenem Zertifikat.
 ENV_CA_BUNDLE = "SMEMO_CA_BUNDLE"
+#: ``1`` erzwingt den Portabel-Modus (``0`` schaltet ihn ab).
+ENV_PORTABLE = "SMEMO_PORTABLE"
+#: Markierungsdatei neben der EXE: Daten bleiben im Programmordner.
+PORTABLE_MARKER = "portable.txt"
+#: Unterordner des portablen Pakets für Konfiguration/Aufnahmen/Protokoll.
+PORTABLE_DIRNAME = "data"
 DEFAULT_TIMEOUT = 60.0
+
+#: Werte von ``SMEMO_PORTABLE``, die den Portabel-Modus einschalten.
+_PORTABLE_ON = {"1", "true", "ja", "yes", "on"}
+_PORTABLE_OFF = {"0", "false", "nein", "no", "off"}
+
+
+def is_frozen() -> bool:
+    """Läuft das Programm als gebündelte Anwendung (PyInstaller & Co.)?"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def application_dir() -> Path | None:
+    """Ordner der laufenden Anwendung – ``None`` im Python-Betrieb.
+
+    Bei einer gebündelten EXE ist das der Ordner, in dem die ``.exe`` liegt.
+    Auch eine Einzeldatei-EXE entpackt sich zwar nach ``%TEMP%``,
+    ``sys.executable`` bleibt aber der Pfad der EXE.
+    """
+    if not is_frozen():
+        return None
+    try:
+        return Path(sys.executable).resolve().parent
+    except OSError:  # pragma: no cover - exotische Laufzeitumgebung
+        return None
+
+
+def portable_enabled(app_dir: Path) -> bool:
+    """Portabel-Modus aktiv? Marker neben der EXE bzw. ``SMEMO_PORTABLE``."""
+    value = (os.environ.get(ENV_PORTABLE) or "").strip().lower()
+    if value in _PORTABLE_ON:
+        return True
+    if value in _PORTABLE_OFF:
+        return False
+    return (app_dir / PORTABLE_MARKER).is_file()
+
+
+def _writable(path: Path) -> bool:
+    """Ordner anlegen (falls nötig) und Schreibrechte prüfen."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    return os.access(path, os.W_OK)
+
+
+def portable_data_dir() -> Path | None:
+    """Datenordner neben der EXE, wenn der Portabel-Modus aktiv ist.
+
+    ``None`` = nicht portabel (Python-Betrieb, Marker fehlt oder der Ordner ist
+    nicht beschreibbar) – dann gilt das Benutzerprofil.
+    """
+    app_dir = application_dir()
+    if app_dir is None or not portable_enabled(app_dir):
+        return None
+    target = app_dir / PORTABLE_DIRNAME
+    return target if _writable(target) else None
 
 
 def default_config_dir() -> Path:
-    """Verzeichnis für Konfiguration/Aufnahmen im Benutzerprofil."""
+    """Verzeichnis für Konfiguration/Aufnahmen (Portabel-Ordner oder Profil)."""
     override = (os.environ.get(ENV_CONFIG) or "").strip()
     if override:
         return Path(override).expanduser().resolve().parent
+    portable = portable_data_dir()
+    if portable is not None:
+        return portable
     if sys.platform == "win32":
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
         return Path(base) / APP_DIRNAME

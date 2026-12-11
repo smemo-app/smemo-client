@@ -52,6 +52,7 @@ from .settings import (
     RecorderConfig,
     config_path,
     default_config_dir,
+    is_frozen,
     needs_setup,
     recordings_dir,
     resolve_config,
@@ -89,13 +90,17 @@ def find_project_root() -> Path | None:
     """Projektordner finden (enthält ``start.ps1`` oder ``docker-compose.yml``).
 
     ``None`` = eigenständiger Betrieb ohne Projektordner (installierte App).
+    In einem **portablen Paket** (gebündelte EXE) gibt es kein Projekt: dort
+    zählt nur ``SMEMO_ROOT``. Sonst würde das aktuelle Verzeichnis greifen und
+    das Fenster versuchen, ein ``start.ps1`` zu starten.
     """
     candidates: list[Path] = []
     env_root = os.environ.get("SMEMO_ROOT", "").strip()
     if env_root:
         candidates.append(Path(env_root))
-    candidates.append(Path.cwd())
-    candidates.extend(Path(__file__).resolve().parents)
+    if not is_frozen():
+        candidates.append(Path.cwd())
+        candidates.extend(Path(__file__).resolve().parents)
     for candidate in candidates:
         try:
             resolved = candidate.resolve()

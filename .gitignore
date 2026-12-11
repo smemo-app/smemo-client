@@ -1,11 +1,13 @@
 # --- Python ----------------------------------------------------------------
 .venv/
 .venv-client/
+.build-venv/
 __pycache__/
 *.py[cod]
 *.egg-info/
 build/
 dist/
+.pyinstaller/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

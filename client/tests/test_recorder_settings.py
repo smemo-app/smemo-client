@@ -136,6 +136,70 @@ def test_default_config_dir_per_platform(
     assert default_config_dir() == tmp_path / "xdg" / "smemo"
 
 
+def _fake_exe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Gebündelte Anwendung vortäuschen (``sys.frozen`` + Pfad der EXE)."""
+    exe = tmp_path / "SmemoAufnahme.exe"
+    exe.write_bytes(b"MZ")
+    monkeypatch.setattr(settings_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(settings_module.sys, "executable", str(exe))
+    return exe
+
+
+def test_portable_package_keeps_data_next_to_exe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``portable.txt`` neben der EXE: Daten bleiben im Programmordner."""
+    monkeypatch.delenv("SMEMO_RECORDER_CONFIG", raising=False)
+    monkeypatch.delenv("SMEMO_PORTABLE", raising=False)
+    _fake_exe(tmp_path, monkeypatch)
+    (tmp_path / "portable.txt").write_text("portabel\n", encoding="utf-8")
+
+    assert default_config_dir() == tmp_path / "data"
+    assert config_path() == tmp_path / "data" / "recorder.json"
+
+
+def test_portable_mode_can_be_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``SMEMO_PORTABLE=0`` schaltet den Portabel-Modus ab (Profil gilt)."""
+    monkeypatch.delenv("SMEMO_RECORDER_CONFIG", raising=False)
+    monkeypatch.setenv("SMEMO_PORTABLE", "0")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setattr(settings_module.sys, "platform", "win32")
+    _fake_exe(tmp_path, monkeypatch)
+    (tmp_path / "portable.txt").write_text("portabel\n", encoding="utf-8")
+
+    assert default_config_dir() == tmp_path / "appdata" / "Smemo"
+
+
+def test_portable_marker_is_ignored_without_exe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Im Python-Betrieb (Entwicklung) bleibt das Benutzerprofil zuständig."""
+    monkeypatch.delenv("SMEMO_RECORDER_CONFIG", raising=False)
+    monkeypatch.delenv("SMEMO_PORTABLE", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    monkeypatch.setattr(settings_module.sys, "platform", "win32")
+    monkeypatch.setattr(settings_module.sys, "frozen", False, raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "portable.txt").write_text("portabel\n", encoding="utf-8")
+
+    assert default_config_dir() == tmp_path / "appdata" / "Smemo"
+
+
+def test_explicit_config_beats_portable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``SMEMO_RECORDER_CONFIG`` hat immer Vorrang."""
+    target = tmp_path / "profil" / "recorder.json"
+    monkeypatch.setenv("SMEMO_RECORDER_CONFIG", str(target))
+    _fake_exe(tmp_path, monkeypatch)
+    (tmp_path / "portable.txt").write_text("portabel\n", encoding="utf-8")
+
+    assert config_path() == target.resolve()
+    assert default_config_dir() == target.resolve().parent
+
+
 def test_ca_bundle_roundtrip_and_env_priority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

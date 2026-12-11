@@ -157,12 +157,28 @@ Das Fenster-Symbol setzt das Programm selbst (`wm iconphoto`), die Verknüpfunge
 bekommen die `.ico`-Datei aus dem Installationsordner. Nach einer Logo-Änderung:
 `make_icons.ps1` ausführen und neu installieren.
 
-## Warum keine EXE-Datei?
-Der Installer erzeugt eine **eigenständige Python-Umgebung** je Benutzer – das
-funktioniert ohne Compiler, ohne Adminrechte und bleibt aktualisierbar
-(`pip install --upgrade`). Ein einzelnes `.exe`-Paket (PyInstaller) wäre möglich,
-bringt aber ~150 MB und muss bei jeder Änderung neu gebaut werden; die
-Audio-Bibliotheken (`soundcard`, `proc-tap`) sind als Wheel zuverlässiger.
+## Portable Pakete (EXE/ZIP) – ohne Python
+
+Für Anwender, die **einfach draufklicken** wollen, gibt es fertige Pakete
+(Windows: Ordner-ZIP und Einzeldatei-EXE, Linux: `tar.gz`). Bau, Automatik und
+Grenzen: [`packaging/README.md`](../packaging/README.md).
+
+| Paket | Start |
+|---|---|
+| `SmemoAufnahme-windows-x64.zip` | entpacken, `SmemoAufnahme.exe` doppelklicken |
+| `SmemoAufnahme-windows-x64-einzeldatei.zip` | entpacken, die eine `SmemoAufnahme.exe` doppelklicken |
+| `SmemoAufnahme-linux-x64.tar.gz` | entpacken, `./SmemoAufnahme` starten |
+
+Die Pakete sind portabel (keine Installation, kein Admin-Recht, keine
+Registry-Einträge) und legen Einstellungen, Aufnahmen und Protokoll in `data/`
+**neben dem Programm** ab. Sie entstehen automatisch auf GitHub
+(`.github/workflows/client-exe.yml`) und liegen bei einem Tag `v*` als
+Release-Assets bereit.
+
+Der Python-Installer oben bleibt die flexiblere Variante: klein,
+`pip install --upgrade`-fähig und ohne Neubau aktualisierbar. Die EXE ist
+dagegen der bequemere Weg für Kunden-Rechner ohne Python.
+
 
 ## Aufnahme im Launcher (Debuggen)
 

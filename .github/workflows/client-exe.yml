@@ -1,0 +1,96 @@
+name: Client-Pakete (Windows + Linux)
+
+# Baut portable Pakete ohne Python – kostenlos fuer oeffentliche Repositories:
+#   * Push auf main / Pull Request -> Testbuild, Pakete als Artefakt
+#   * Tag v* (z. B. v0.5.4)        -> zusaetzlich Release-Assets zum Download
+# Details: packaging/README.md
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Systempakete (Tk fuer die GUI-Tests)
+        run: sudo apt-get update && sudo apt-get install -y python3-tk libpulse0
+      - name: Abhaengigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "client[mic,dev]"
+      - name: pytest
+        run: python -m pytest -q
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: tests
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+          - os: ubuntu-22.04
+            platform: linux-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Systempakete (Tk, PulseAudio, Xvfb)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk libpulse0 xvfb
+
+      - name: Abhaengigkeiten
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "client[mic,apps,dev]" pyinstaller
+
+      - name: Ordner-Paket bauen
+        run: python packaging/build.py
+
+      - name: Einzeldatei-EXE bauen (Windows)
+        if: runner.os == 'Windows'
+        run: python packaging/build.py --onefile
+
+      - name: Smoke-Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/smoke-test.ps1
+
+      - name: Smoke-Test (Linux, ohne Bildschirm)
+        if: runner.os == 'Linux'
+        run: ./packaging/smoke-test.sh
+
+      - name: Pakete als Artefakt
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmemoAufnahme-${{ matrix.platform }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+      - name: Release-Assets anhaengen (nur Tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
+          generate_release_notes: true
+          fail_on_unmatched_files: true

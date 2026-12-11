@@ -13,8 +13,24 @@ Transkription, Sprechererkennung und KI-Auswertung laufen auf dem Smemo-Server
 
 - `client/` – Python-Paket `smemo-client` (CLI + Tk-GUI, `smemo-recorder`)
 - `installer/` – eigenständiger Installer (Windows PowerShell / Linux-macOS Shell)
+- `packaging/` – baut die portablen Pakete (Windows-EXE, Linux-`tar.gz`) samt GitHub-Actions-Workflow
 - `scripts/make_icons.ps1` – erzeugt die Icon-Assets aus `logo/entwurf1.jpg`
 - `logo/` – Logo-Vorlage für die Assets
+
+## Ohne Python: portable Pakete (Windows/Linux)
+
+Für Rechner **ohne Python** gibt es fertige Pakete – entpacken und
+`SmemoAufnahme(.exe)` doppelklicken, keine Installation, kein Admin-Recht:
+
+| Paket | Inhalt |
+|---|---|
+| `SmemoAufnahme-windows-x64.zip` | Ordner mit `SmemoAufnahme.exe` + Bibliotheken |
+| `SmemoAufnahme-windows-x64-einzeldatei.zip` | **eine** EXE zum Draufklicken |
+| `SmemoAufnahme-linux-x64.tar.gz` | Ordner mit `SmemoAufnahme` |
+
+Die Pakete sind portabel: Adresse/Zugang, Aufnahmen und Protokoll liegen in
+`data/` neben dem Programm. Sie entstehen automatisch über GitHub Actions
+(Release bei Tag `v*`) – Bau und Details: [`packaging/README.md`](packaging/README.md).
 
 ## Installation (empfohlen, ohne Projektordner)
 
