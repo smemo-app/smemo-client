@@ -46,6 +46,22 @@ Gespeichert wird in:
 `SMEMO_TOKEN` haben **Vorrang** – so startet der Launcher das Fenster zum Debuggen.
 Änderungen im Fenster über den Knopf **Einstellungen** (oder `smemo-recorder --settings`).
 
+## HTTPS & Zertifikate
+
+* **Öffentliches Zertifikat** (Let's Encrypt, echte Domain): nichts zu tun – der
+  Client prüft gegen den Zertifikatsspeicher des Systems (`truststore`), sonst
+  gegen `certifi`.
+* **Eigene CA** (`smemo.local`, private IP): CA einmalig im System-Speicher
+  installieren (wie beim Browser) **oder** im Client hinterlegen –
+  `smemo-client trust --ca <pfad>/smemo-ca.crt` (baut ein Kombi-Bundle aus
+  öffentlichen Wurzeln + eigener CA), `SMEMO_CA_BUNDLE=<pfad>` oder das Feld
+  „CA-Datei" im Einrichtungsdialog.
+* Die Verbindung bleibt **immer** geprüft (kein unsicheres Zulassen). Zertifikats-
+  fehler werden im Klartext gemeldet (CA unbekannt / Name passt nicht / abgelaufen).
+
+Schritt für Schritt für **Windows und Linux** (installieren, prüfen, Fehler deuten):
+[`docs/TLS.md`](docs/TLS.md).
+
 ## Installation im Projekt (Entwicklung)
 
 ```powershell

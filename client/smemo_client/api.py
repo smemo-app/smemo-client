@@ -1,22 +1,97 @@
-"""HTTP-Client für die lokale Smemo-API (Token, Chunk-Upload, Datei-Upload)."""
+"""HTTP-Client für die lokale Smemo-API (Token, Chunk-Upload, Datei-Upload).
+
+**TLS:** Die Prüfung bleibt immer aktiv – es wird nur die Quelle der
+Wurzelzertifikate gewählt (siehe :func:`verify_context`):
+
+1. ``ca_bundle`` (Parameter · ``SMEMO_CA_BUNDLE`` · ``recorder.json``) – dieser
+   PEM-Bundle wird verwendet (für eigene CAs, idealerweise als Kombi-Bundle).
+2. sonst ``truststore``: der **Store des Betriebssystems** – damit gelten
+   öffentliche Zertifikate *und* eine dort installierte eigene CA, genau wie im
+   Browser.
+3. sonst httpx-Standard (``certifi``): öffentliche Zertifikate funktionieren.
+"""
 
 from __future__ import annotations
 
 import os
+import ssl
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from .settings import ENV_CA_BUNDLE
+
 # Name des Anmelde-Cookies im Backend (`backend/app/auth.py`). Der Aufnahme-Client
 # nutzt dessen Wert als Bearer-Token – so braucht er keinen Cookie-Speicher und
 # keine CSRF-Köpfe.
 SESSION_COOKIE = "smemo_sid"
 
+#: Kurzhinweis für Zertifikatsfehler (Details: ``client/docs/TLS.md``).
+TLS_HELP = (
+    "Bei einem eigenen Zertifikat (z. B. https://smemo.local:8443) muss die "
+    "Smemo-CA zusätzlich dem Client bekannt sein: im System-Zertifikatsspeicher "
+    "installieren (wie beim Browser) oder eine CA-Datei angeben "
+    "(SMEMO_CA_BUNDLE bzw. `smemo-client trust --ca <smemo-ca.crt>`). "
+    "Anleitung: client/docs/TLS.md."
+)
+
 
 class SmemoApiError(RuntimeError):
     """Antwort des Backends war ein Fehler."""
+
+
+def verify_context(ca_bundle: str | Path | None = None) -> ssl.SSLContext | bool:
+    """Baut die TLS-Prüfung für httpx (``verify=...``).
+
+    ``True`` bedeutet: httpx-Standard (certifi) – nur öffentliche Zertifikate.
+    Ein ``SSLContext`` wird direkt verwendet, damit die Prüfung nachweislich
+    aktiv bleibt (kein ``CERT_NONE``).
+    """
+    if ca_bundle:
+        path = Path(ca_bundle).expanduser()
+        if not path.is_file():
+            raise SmemoApiError(f"CA-Datei nicht gefunden: {path}")
+        return ssl.create_default_context(cafile=str(path))
+    try:  # System-Store (Windows/macOS/Linux) – wie der Browser
+        import truststore
+    except ImportError:  # pragma: no cover - nur ohne truststore
+        return True
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
+def describe_transport_error(exc: Exception) -> str:
+    """Netzwerk-/TLS-Fehler in eine verständliche deutsche Meldung übersetzen.
+
+    Reihenfolge: erst die **spezifischen** TLS-Fälle (Name/Zeitraum), dann der
+    allgemeine Fall „Aussteller unbekannt" – OpenSSL hängt bei allen dreien
+    ``certificate verify failed`` voran.
+    """
+    text = str(exc)
+    lowered = text.lower()
+    if (
+        "hostname mismatch" in lowered
+        or "certificate is not valid for" in lowered
+        or "ip address mismatch" in lowered
+    ):
+        return (
+            "Das Zertifikat passt nicht zur Adresse: In der Server-Adresse denselben "
+            "Namen verwenden, der im Zertifikat steht (z. B. https://smemo.local:8443 "
+            "statt der IP). Alternativ die IP in Caddyfile und Zertifikat aufnehmen."
+        )
+    if "certificate has expired" in lowered or "certificate is not yet valid" in lowered:
+        return (
+            "Das Zertifikat ist abgelaufen bzw. noch nicht gültig – auf dem Server neu "
+            "ausstellen (python -m app.certificates --force) und Caddy neu starten."
+        )
+    if (
+        "unable to get local issuer" in lowered
+        or "self signed certificate" in lowered
+        or "certificate verify failed" in lowered
+    ):
+        return f"Zertifikat des Servers nicht vertrauenswürdig (CA unbekannt). {TLS_HELP}"
+    return text
 
 
 class SmemoApiClient:
@@ -29,6 +104,10 @@ class SmemoApiClient:
     * ``session_token`` – Anmelde-Token eines **Benutzerkontos** (``Authorization:
       Bearer``). Wird über :meth:`login` geholt; das Backend prüft ihn ohne
       Cookie, deshalb ist hier kein CSRF-Token nötig.
+
+    Zur TLS-Prüfung: ``ca_bundle`` (Pfad zu einer PEM-Datei) hat Vorrang vor
+    ``SMEMO_CA_BUNDLE``; ohne Angabe wird der System-Store bzw. ``certifi``
+    verwendet – siehe :func:`verify_context`.
     """
 
     def __init__(
@@ -38,17 +117,29 @@ class SmemoApiClient:
         *,
         session_token: str | None = None,
         timeout: float = 60.0,
+        ca_bundle: str | None = None,
         session: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = (token if token is not None else os.environ.get("SMEMO_TOKEN", "")).strip()
         self.session_token = (session_token or "").strip()
+        self.ca_bundle = (
+            ca_bundle if ca_bundle is not None else os.environ.get(ENV_CA_BUNDLE, "")
+        ).strip()
         self.user: dict[str, Any] = {}
         self._timeout = timeout
         self._owns_client = session is None
-        self._client = session or httpx.Client(
-            base_url=self.base_url, timeout=httpx.Timeout(timeout, connect=10.0)
-        )
+        if session is not None:
+            # Fertiger Client (Tests/Launcher): TLS-Konfiguration bleibt seine Sache.
+            self._verify: ssl.SSLContext | bool = True
+            self._client = session
+        else:
+            self._verify = verify_context(self.ca_bundle)
+            self._client = httpx.Client(
+                base_url=self.base_url,
+                timeout=httpx.Timeout(timeout, connect=10.0),
+                verify=self._verify,
+            )
 
     # -- intern --------------------------------------------------------------
     def _headers(self) -> dict[str, str]:
@@ -74,7 +165,10 @@ class SmemoApiClient:
         try:
             response = self._client.request(method, path, headers=headers, **kwargs)
         except httpx.HTTPError as exc:
-            raise SmemoApiError(f"Backend nicht erreichbar ({self.base_url}): {exc}") from exc
+            raised = SmemoApiError(
+                f"Backend nicht erreichbar ({self.base_url}): {describe_transport_error(exc)}"
+            )
+            raise raised from exc
         if response.status_code >= 400:
             raise SmemoApiError(self._error_detail(response, method, path))
         return response
@@ -98,13 +192,18 @@ class SmemoApiClient:
         payload = {"username": username, "password": password}
         try:
             with httpx.Client(
-                base_url=self.base_url, timeout=httpx.Timeout(self._timeout, connect=10.0)
+                base_url=self.base_url,
+                timeout=httpx.Timeout(self._timeout, connect=10.0),
+                verify=self._verify,
             ) as plain:
                 response = plain.post(
                     "/api/auth/login", json=payload, headers=self._headers()
                 )
         except httpx.HTTPError as exc:
-            raise SmemoApiError(f"Backend nicht erreichbar ({self.base_url}): {exc}") from exc
+            raised = SmemoApiError(
+                f"Backend nicht erreichbar ({self.base_url}): {describe_transport_error(exc)}"
+            )
+            raise raised from exc
         if response.status_code >= 400:
             raise SmemoApiError(self._error_detail(response, "POST", "/api/auth/login"))
         session_token = response.cookies.get(SESSION_COOKIE) or ""

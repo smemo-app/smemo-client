@@ -64,6 +64,20 @@ Der Client fragt einmalig:
 Ablage: `%APPDATA%\Smemo\recorder.json`, Aufnahmen unter `%APPDATA%\Smemo\recordings`
 (Linux/macOS: `~/.config/smemo` bzw. `~/Library/Application Support/Smemo`).
 
+## Eigene Server-Zertifikate (HTTPS)
+
+Ein **öffentliches** Zertifikat (Let's Encrypt, echte Domain) funktioniert ohne
+Einrichtung. Nur bei einer **eigenen CA** (z. B. `https://smemo.local:8443`) muss
+die `smemo-ca.crt` dem Client bekannt sein:
+
+* im **System-Zertifikatsspeicher** installieren (wie beim Browser), oder
+* im Client hinterlegen: `smemo-client trust --ca <pfad>\smemo-ca.crt`
+  (Kombi-Bundle), `SMEMO_CA_BUNDLE=<pfad>`, oder das Feld **„CA-Datei"** im
+  Einrichtungsdialog (leer = öffentliche Zertifikate).
+
+Anleitung mit Prüf- und Fehlerhilfen für Windows **und** Linux:
+[`client/docs/TLS.md`](../client/docs/TLS.md).
+
 ## Ändern und Entfernen
 
 ```powershell

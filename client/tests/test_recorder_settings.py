@@ -136,6 +136,29 @@ def test_default_config_dir_per_platform(
     assert default_config_dir() == tmp_path / "xdg" / "smemo"
 
 
+def test_ca_bundle_roundtrip_and_env_priority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CA-Datei gehört zur Konfiguration – Umgebung hat Vorrang."""
+    path = tmp_path / "recorder.json"
+    save_config(
+        RecorderConfig(url="https://smemo.local:8443", token="t", ca_bundle="C:/ca.pem"),
+        path,
+    )
+    assert load_config(path).ca_bundle == "C:/ca.pem"
+
+    monkeypatch.delenv("SMEMO_API", raising=False)
+    monkeypatch.delenv("SMEMO_TOKEN", raising=False)
+    monkeypatch.setenv("SMEMO_CA_BUNDLE", "D:/bundle.pem")
+    resolved = resolve_config(path)
+    assert resolved.ca_bundle == "D:/bundle.pem"
+    # Nur die CA kam aus der Umgebung: Quelle bleibt die Datei.
+    assert resolved.source == "file"
+
+    monkeypatch.delenv("SMEMO_CA_BUNDLE")
+    assert resolve_config(path).ca_bundle == "C:/ca.pem"
+
+
 def test_needs_setup_only_without_address() -> None:
     assert needs_setup(RecorderConfig()) is True
     assert needs_setup(RecorderConfig(url="http://server:8080")) is False

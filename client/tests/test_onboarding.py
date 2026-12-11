@@ -140,6 +140,29 @@ def test_dialog_reads_fields_before_starting_worker() -> None:
         assert "self.url_var.get()" not in block, f"{name}: Tk-Variable im Worker gelesen"
 
 
+def test_build_config_keeps_ca_bundle(tmp_path: Path) -> None:
+    """Eigene CA: der Pfad wird geprüft und gespeichert."""
+    ca = tmp_path / "smemo-ca.crt"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n", encoding="utf-8")
+
+    config = build_config(
+        url="https://smemo.local:8443", token="gate", ca_bundle=str(ca), api_factory=FakeApi
+    )
+    assert config.ca_bundle == str(ca)
+    assert config.as_dict()["ca_bundle"] == str(ca)
+
+
+def test_build_config_rejects_missing_ca_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError) as excinfo:
+        build_config(
+            url="https://smemo.local:8443",
+            token="gate",
+            ca_bundle=str(tmp_path / "fehlt.crt"),
+            api_factory=FakeApi,
+        )
+    assert "CA-Datei nicht gefunden" in str(excinfo.value)
+
+
 def test_probe_connection_token_mode() -> None:
     ok, detail = probe_connection(
         RecorderConfig(url="http://server:8080", token="t"), api_factory=FakeApi

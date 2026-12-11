@@ -1,4 +1,4 @@
-"""Kommandozeile: ``python -m smemo_client <devices|health|record|upload>``."""
+"""Kommandozeile: ``python -m smemo_client <devices|health|record|upload|trust>``."""
 
 from __future__ import annotations
 
@@ -11,6 +11,11 @@ from pathlib import Path
 from .api import SmemoApiClient, SmemoApiError
 from .capture import describe_backends
 from .recorder import Recorder, RecordOptions
+
+CA_HELP = (
+    "CA-Bundle (PEM) für Server mit eigenem Zertifikat – ohne Angabe gilt der "
+    "System-Speicher (öffentliche Zertifikate)"
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     health = subparsers.add_parser("health", help="Backend-Erreichbarkeit prüfen")
     health.add_argument("--api", default="http://127.0.0.1:8080")
     health.add_argument("--token", default=None)
+    health.add_argument("--ca-bundle", default=None, help=CA_HELP)
 
     record = subparsers.add_parser("record", help="Aufnahme starten (Ende mit Strg+C)")
     record.add_argument("--source", choices=["mic", "system", "mixed", "split"], default="split")
@@ -49,6 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     record.add_argument("--no-upload", action="store_true", help="Nur lokal aufnehmen, kein Upload")
     record.add_argument("--api", default="http://127.0.0.1:8080")
     record.add_argument("--token", default=None)
+    record.add_argument("--ca-bundle", default=None, help=CA_HELP)
 
     upload = subparsers.add_parser("upload", help="Audiodatei hochladen und verarbeiten lassen")
     upload.add_argument("path", help="Pfad zur Audiodatei")
@@ -60,6 +67,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     upload.add_argument("--api", default="http://127.0.0.1:8080")
     upload.add_argument("--token", default=None)
+    upload.add_argument("--ca-bundle", default=None, help=CA_HELP)
+
+    trust = subparsers.add_parser(
+        "trust",
+        help="CA-Datei für eigene Zertifikate hinterlegen (Kombi-Bundle)",
+    )
+    trust.add_argument(
+        "--ca",
+        default=None,
+        help="Pfad zur CA-Datei (PEM), z. B. certs/smemo-ca.crt",
+    )
+    trust.add_argument(
+        "--clear", action="store_true", help="Eintrag entfernen (zurück zu System-/Standardzertifikaten)"
+    )
+    trust.add_argument(
+        "--config",
+        default=None,
+        help="Andere Konfigurationsdatei (Standard: recorder.json im Benutzerprofil)",
+    )
 
     gui = subparsers.add_parser(
         "gui",
@@ -117,7 +143,7 @@ def _handle_record(args: argparse.Namespace) -> int:
     )
     api = None
     if options.upload:
-        api = SmemoApiClient(args.api, args.token)
+        api = SmemoApiClient(args.api, args.token, ca_bundle=getattr(args, "ca_bundle", None))
         try:
             health = api.health()
         except SmemoApiError as exc:
@@ -163,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
         return _handle_record(args)
     if args.command == "upload":
         return _handle_upload(args)
+    if args.command == "trust":
+        return _handle_trust(args)
     if args.command == "gui":
         return _handle_gui(args)
     parser.print_help()
@@ -174,7 +202,7 @@ if __name__ == "__main__":
 
 
 def _handle_health(args: argparse.Namespace) -> int:
-    api = SmemoApiClient(args.api, args.token)
+    api = SmemoApiClient(args.api, args.token, ca_bundle=getattr(args, "ca_bundle", None))
     try:
         print(json.dumps(api.health(), ensure_ascii=False, indent=2))
     except SmemoApiError as exc:
@@ -203,7 +231,7 @@ def _handle_gui(args: argparse.Namespace) -> int:
 
 
 def _handle_upload(args: argparse.Namespace) -> int:
-    api = SmemoApiClient(args.api, args.token)
+    api = SmemoApiClient(args.api, args.token, ca_bundle=getattr(args, "ca_bundle", None))
     try:
         detail = api.upload_file(
             Path(args.path),
@@ -221,3 +249,35 @@ def _handle_upload(args: argparse.Namespace) -> int:
     print(f"Upload ok – Session {session_id}")
     print(f"UI: {args.api.rstrip('/')}/sessions/{session_id}")
     return 0
+
+
+def _handle_trust(args: argparse.Namespace) -> int:
+    """CA-Datei hinterlegen bzw. Eintrag entfernen (``trust``)."""
+    from .trust import TrustError, clear_ca, install_ca
+
+    config_file = Path(args.config).expanduser() if getattr(args, "config", None) else None
+    if getattr(args, "clear", False):
+        try:
+            path = clear_ca(config_file)
+        except OSError as exc:
+            print(f"FEHLER: Nicht gespeichert: {exc}", file=sys.stderr)
+            return 1
+        print(f"CA-Eintrag entfernt: {path}")
+        print("Der Client nutzt wieder System-Speicher bzw. Standardzertifikate.")
+        return 0
+    if not getattr(args, "ca", None):
+        print("FEHLER: --ca <pfad zur CA-Datei> angeben (oder --clear).", file=sys.stderr)
+        return 2
+    try:
+        bundle, path = install_ca(Path(args.ca).expanduser(), config_file)
+    except TrustError as exc:
+        print(f"FEHLER: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"FEHLER: Nicht gespeichert: {exc}", file=sys.stderr)
+        return 1
+    print(f"Kombi-Bundle (öffentliche CAs + eigene CA): {bundle}")
+    print(f"Eingetragen in: {path}")
+    print("Prüfen: smemo-client health --api https://<server>:8443 --token <token>")
+    return 0
+

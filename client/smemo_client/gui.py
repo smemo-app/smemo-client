@@ -559,6 +559,8 @@ class SmemoGui:
         self.api_url = self.config.url or f"http://127.0.0.1:{port}"
         self.token = self.config.token or env_settings.get("SMEMO_API_TOKEN", "").strip()
         self.session_token = self.config.session_token
+        # TLS: optionales CA-Bundle (leer = System-Speicher/öffentliche Zertifikate)
+        self.ca_bundle = self.config.ca_bundle
 
         self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._mic_options: list[tuple[str | None, str]] = []
@@ -1526,7 +1528,11 @@ class SmemoGui:
     def _client(self, timeout: float = 60.0) -> SmemoApiClient:
         """API-Client mit dem aktuellen Zugang (Token und/oder Benutzer-Sitzung)."""
         return SmemoApiClient(
-            self.api_url, self.token, session_token=self.session_token, timeout=timeout
+            self.api_url,
+            self.token,
+            session_token=self.session_token,
+            timeout=timeout,
+            ca_bundle=self.ca_bundle,
         )
 
     def _open_settings(self) -> None:
@@ -1543,8 +1549,11 @@ class SmemoGui:
         self.api_url = saved.url
         self.token = saved.token
         self.session_token = saved.session_token
+        self.ca_bundle = saved.ca_bundle
         self._log(f"Einstellungen gespeichert: {self.config_file}")
         self._log(f"Backend-Ziel: {self.api_url}")
+        if self.ca_bundle:
+            self._log(f"TLS: eigene CA aus {self.ca_bundle}")
         self._reconnect()
 
     def _reconnect(self) -> None:

@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
-from tkinter import ttk
+from pathlib import Path
+from tkinter import filedialog, ttk
 from typing import Any, Callable
 
 from .api import SmemoApiClient, SmemoApiError
@@ -35,9 +36,23 @@ def _client(
     url: str,
     token: str,
     session_token: str = "",
+    ca_bundle: str = "",
 ) -> SmemoApiClient:
     make = factory or SmemoApiClient
-    return make(url, token=token, session_token=session_token, timeout=8.0)
+    return make(
+        url, token=token, session_token=session_token, timeout=8.0, ca_bundle=ca_bundle
+    )
+
+
+def _checked_ca_bundle(value: str) -> str:
+    """CA-Datei prüfen (Pfad) – leer bedeutet: System-/Standardzertifikate."""
+    text = (value or "").strip()
+    if not text:
+        return ""
+    path = Path(text).expanduser()
+    if not path.is_file():
+        raise ValueError(f"CA-Datei nicht gefunden: {path}")
+    return str(path)
 
 
 def build_config(
@@ -46,18 +61,21 @@ def build_config(
     token: str = "",
     username: str = "",
     password: str = "",
+    ca_bundle: str = "",
     api_factory: ApiFactory | None = None,
 ) -> RecorderConfig:
     """Eingaben prüfen und in eine speicherbare Konfiguration überführen.
 
     Der **Zugangs-Token ist immer Pflicht** (Gate + Zugang). Benutzername und
     Passwort sind optional: sind sie gefüllt, wird zusätzlich angemeldet – dann
-    wird die Sitzung gespeichert, **nie** das Passwort.
+    wird die Sitzung gespeichert, **nie** das Passwort. ``ca_bundle`` ist ein
+    optionaler Pfad zu einer PEM-Datei (nur bei eigenem Server-Zertifikat nötig).
     """
     address = normalize_server_url(url)
     token = (token or "").strip()
     username = (username or "").strip()
     password = password or ""
+    ca_bundle = _checked_ca_bundle(ca_bundle)
     if not token:
         raise ValueError(
             "Bitte den Zugangs-Token eingeben (steht auf dem Server in der .env "
@@ -71,8 +89,8 @@ def build_config(
     if password and not username:
         raise ValueError("Bitte den Benutzernamen zum Passwort eingeben.")
     if not username:
-        return RecorderConfig(url=address, token=token, source="file")
-    api = _client(api_factory, address, token)
+        return RecorderConfig(url=address, token=token, ca_bundle=ca_bundle, source="file")
+    api = _client(api_factory, address, token, ca_bundle=ca_bundle)
     try:
         api.login(username, password)
         session_token = api.session_token
@@ -85,6 +103,7 @@ def build_config(
         token=token,
         username=username,
         session_token=session_token,
+        ca_bundle=ca_bundle,
         source="file",
     )
 
@@ -98,7 +117,9 @@ def probe_connection(
     """Server prüfen: erreichbar? Zugang gültig? Wer ist angemeldet?"""
     if not config.url:
         return False, "Keine Server-Adresse angegeben."
-    api = _client(api_factory, config.url, config.token, config.session_token)
+    api = _client(
+        api_factory, config.url, config.token, config.session_token, config.ca_bundle
+    )
     try:
         health = api.health()
         if password and config.username:
@@ -154,6 +175,7 @@ class RecorderSetupDialog:
         self.token_var = tk.StringVar(value=current.token)
         self.user_var = tk.StringVar(value=current.username)
         self.password_var = tk.StringVar()
+        self.ca_var = tk.StringVar(value=current.ca_bundle)
 
         self._build(first_run=first_run, source=current.source)
 
@@ -211,18 +233,39 @@ class RecorderSetupDialog:
             justify="left",
         ).grid(row=5, column=1, sticky="w")
 
-        ttk.Separator(body, orient="horizontal").grid(
-            row=6, column=0, columnspan=2, sticky="we", pady=(12, 8)
+        # TLS: nur bei eigenem Server-Zertifikat nötig (öffentliche Zertifikate
+        # vertraut der Client über den System-Speicher).
+        ttk.Label(body, text="CA-Datei").grid(row=6, column=0, sticky="w", pady=(10, 3))
+        ca_row = ttk.Frame(body)
+        ca_row.grid(row=6, column=1, sticky="we", pady=(10, 3))
+        self.ca_entry = ttk.Entry(ca_row, textvariable=self.ca_var)
+        self.ca_entry.pack(side="left", fill="x", expand=True)
+        self.ca_button = ttk.Button(
+            ca_row, text="Datei wählen …", width=14, command=self._choose_ca
         )
-        ttk.Label(body, text="Benutzername").grid(row=7, column=0, sticky="w", pady=3)
-        self.user_entry = ttk.Entry(body, textvariable=self.user_var, width=42)
-        self.user_entry.grid(row=7, column=1, sticky="we", pady=3)
+        self.ca_button.pack(side="left", padx=(6, 0))
+        ttk.Label(
+            body,
+            text=(
+                "Optional: leer = öffentliche Zertifikate (System-Speicher). Nur bei "
+                "eigener CA eintragen (smemo-ca.crt oder Kombi-Bundle)."
+            ),
+            wraplength=420,
+            justify="left",
+        ).grid(row=7, column=1, sticky="w")
 
-        ttk.Label(body, text="Passwort").grid(row=8, column=0, sticky="w", pady=3)
+        ttk.Separator(body, orient="horizontal").grid(
+            row=8, column=0, columnspan=2, sticky="we", pady=(12, 8)
+        )
+        ttk.Label(body, text="Benutzername").grid(row=9, column=0, sticky="w", pady=3)
+        self.user_entry = ttk.Entry(body, textvariable=self.user_var, width=42)
+        self.user_entry.grid(row=9, column=1, sticky="we", pady=3)
+
+        ttk.Label(body, text="Passwort").grid(row=10, column=0, sticky="w", pady=3)
         self.password_entry = ttk.Entry(
             body, textvariable=self.password_var, width=42, show="•"
         )
-        self.password_entry.grid(row=8, column=1, sticky="we", pady=3)
+        self.password_entry.grid(row=10, column=1, sticky="we", pady=3)
         ttk.Label(
             body,
             text=(
@@ -231,10 +274,10 @@ class RecorderSetupDialog:
             ),
             wraplength=520,
             justify="left",
-        ).grid(row=9, column=0, columnspan=2, sticky="w")
+        ).grid(row=11, column=0, columnspan=2, sticky="w")
 
         self.status = ttk.Label(body, text="", wraplength=520, justify="left")
-        self.status.grid(row=10, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.status.grid(row=12, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         hint = {
             "env": "Hinweis: Diese Instanz wurde vom Launcher gestartet – dort gesetzte "
@@ -243,11 +286,11 @@ class RecorderSetupDialog:
         }.get(source, "")
         if hint:
             ttk.Label(body, text=hint, wraplength=520, justify="left").grid(
-                row=11, column=0, columnspan=2, sticky="w", pady=(6, 0)
+                row=13, column=0, columnspan=2, sticky="w", pady=(6, 0)
             )
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=12, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        buttons.grid(row=14, column=0, columnspan=2, sticky="e", pady=(16, 0))
         self.test_button = ttk.Button(buttons, text="Verbindung testen", command=self._test)
         self.test_button.pack(side="left", padx=(0, 8))
         self.save_button = ttk.Button(buttons, text="Speichern", command=self._save)
@@ -291,7 +334,27 @@ class RecorderSetupDialog:
             "token": self.token_var.get(),
             "username": self.user_var.get(),
             "password": self.password_var.get(),
+            "ca_bundle": self.ca_var.get(),
         }
+
+    def _choose_ca(self) -> None:
+        """CA-Datei auswählen – nur bei eigenem Server-Zertifikat nötig."""
+        current = self.ca_var.get().strip()
+        start = Path(current).expanduser().parent if current else None
+        try:
+            chosen = filedialog.askopenfilename(
+                parent=self._dialog,
+                title="CA-Datei wählen (smemo-ca.crt oder Kombi-Bundle)",
+                initialdir=str(start) if start and start.is_dir() else None,
+                filetypes=[
+                    ("Zertifikat/Bundle", "*.crt *.pem *.cer"),
+                    ("Alle Dateien", "*.*"),
+                ],
+            )
+        except tk.TclError:  # pragma: no cover - ohne Display
+            return
+        if chosen:
+            self.ca_var.set(chosen)
 
     def _collect(self) -> RecorderConfig:
         """Eingaben prüfen (bei Benutzerkonto inklusive Anmeldung)."""

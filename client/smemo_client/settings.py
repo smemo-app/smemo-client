@@ -33,6 +33,8 @@ ENV_TOKEN = "SMEMO_TOKEN"
 ENV_USER = "SMEMO_USER"
 ENV_CONFIG = "SMEMO_RECORDER_CONFIG"
 ENV_ROOT = "SMEMO_ROOT"
+#: Pfad zu einem CA-Bundle (PEM) – für Server mit eigenem Zertifikat.
+ENV_CA_BUNDLE = "SMEMO_CA_BUNDLE"
 DEFAULT_TIMEOUT = 60.0
 
 
@@ -99,6 +101,8 @@ class RecorderConfig:
     token: str = ""
     username: str = ""
     session_token: str = ""
+    #: Optionaler PEM-Bundle mit zusätzlichen Wurzeln (eigene CA, Kombi-Bundle).
+    ca_bundle: str = ""
     source: str = "default"  # env | file | default
 
     @property
@@ -116,6 +120,7 @@ class RecorderConfig:
             "token": self.token,
             "username": self.username,
             "session_token": self.session_token,
+            "ca_bundle": self.ca_bundle,
         }
 
 
@@ -142,6 +147,7 @@ def load_config(path: Path | None = None) -> RecorderConfig:
         token=text("token"),
         username=text("username"),
         session_token=text("session_token"),
+        ca_bundle=text("ca_bundle"),
         source="file",
     )
 
@@ -166,7 +172,8 @@ def resolve_config(path: Path | None = None) -> RecorderConfig:
     stored = load_config(path)
     env_url = (os.environ.get(ENV_URL) or "").strip()
     env_token = (os.environ.get(ENV_TOKEN) or "").strip()
-    if not env_url and not env_token:
+    env_ca = (os.environ.get(ENV_CA_BUNDLE) or "").strip()
+    if not env_url and not env_token and not env_ca:
         return stored
     url = stored.url
     if env_url:
@@ -179,7 +186,9 @@ def resolve_config(path: Path | None = None) -> RecorderConfig:
         token=env_token or stored.token,
         username=(os.environ.get(ENV_USER) or "").strip() or stored.username,
         session_token="" if env_token else stored.session_token,
-        source="env",
+        # Nur die CA aus der Umgebung: Datei-Eintrag (Benutzerprofil) bleibt sonst.
+        ca_bundle=env_ca or stored.ca_bundle,
+        source="env" if (env_url or env_token) else stored.source,
     )
 
 
