@@ -102,4 +102,6 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
           generate_release_notes: true
-          fail_on_unmatched_files: true
+          # Jeder Matrix-Job laedt nur seine Plattform hoch (Windows: *.zip,
+          # Linux: *.tar.gz) – ein fehlendes Muster ist daher normal.
+          fail_on_unmatched_files: false
