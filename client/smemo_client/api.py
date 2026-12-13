@@ -181,15 +181,23 @@ class SmemoApiClient:
         """Anmeldezustand (``authenticated``, ``user``) – immer 200."""
         return self._request("GET", "/api/auth/me").json()
 
-    def login(self, username: str, password: str) -> dict[str, Any]:
+    def login(
+        self, username: str, password: str, totp: str | None = None
+    ) -> dict[str, Any]:
         """Anmeldung mit Benutzerkonto; die Sitzung wird als Bearer-Token genutzt.
 
         Das Backend setzt das Anmelde-Token nur als Cookie. Deshalb läuft die
         Anmeldung über einen eigenen Client **ohne** Cookie-Speicher: so bleibt
         der Haupt-Client cookie-frei und die CSRF-Prüfung (die nur bei
         Cookie-Anmeldung greift) wird nicht ausgelöst.
+
+        ``totp`` ist der 6-stellige Code der Authenticator-App – nur nötig,
+        wenn für das Konto 2FA aktiviert ist.
         """
         payload = {"username": username, "password": password}
+        code = (totp or "").strip()
+        if code:
+            payload["totp"] = code
         try:
             with httpx.Client(
                 base_url=self.base_url,

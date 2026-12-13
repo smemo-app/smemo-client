@@ -48,6 +48,9 @@ zugeordnet werden sollen.
   (`SMEMO_API_TOKEN`)
 * Benutzerkonto (optional): das Passwort wird **nicht** gespeichert – nur die
   Anmelde-Sitzung (Bearer). Läuft die Sitzung ab, meldet sich das Programm erneut.
+* **2FA-Code** (optional): nur nötig, wenn im Web-Konto unter *Sicherheit* eine
+  Zwei-Faktor-Authentifizierung aktiviert wurde. Der 6-stellige Code aus der
+  Authenticator-App wird ebenfalls **nicht** gespeichert.
 
 Gespeichert wird in:
 

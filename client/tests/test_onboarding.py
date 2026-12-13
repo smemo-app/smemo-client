@@ -48,8 +48,11 @@ class FakeApi:
             raise SmemoApiError("Backend nicht erreichbar")
         return {"status": "ok"}
 
-    def login(self, username: str, password: str) -> dict[str, object]:
-        self.calls.append(("login", username, password))
+    def login(
+        self, username: str, password: str, totp: str | None = None
+    ) -> dict[str, object]:
+        call = ("login", username, password)
+        self.calls.append(call + ((totp,) if totp else ()))
         if password == "falsch":
             raise SmemoApiError("POST /api/auth/login -> 401: Ungültige Zugangsdaten.")
         self.session_token = "sitzung-1"
@@ -105,6 +108,21 @@ def test_build_config_account_logs_in_without_storing_password() -> None:
     assert "geheim" not in config.as_dict().values()
     assert FakeApi.instances[0].calls == [("login", "anna", "geheim")]
     assert FakeApi.instances[0].closed is True
+
+
+def test_build_config_forwards_totp_code() -> None:
+    """2FA-Code geht nur an die Anmeldung – nicht in die gespeicherte Konfiguration."""
+    config = build_config(
+        url="https://smemo.example.org",
+        token="gate",
+        username="anna",
+        password="geheim",
+        totp="123456",
+        api_factory=FakeApi,
+    )
+    assert config.session_token == "sitzung-1"
+    assert "123456" not in str(config.as_dict())
+    assert FakeApi.instances[0].calls == [("login", "anna", "geheim", "123456")]
 
 
 def test_build_config_reports_bad_password() -> None:
