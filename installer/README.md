@@ -17,6 +17,8 @@ Optionen:
 | `-Python <Pfad>` | Interpreter für die Umgebung (Standard: automatische Prüfung) |
 | `-Extras "mic,apps"` | Zusatzpakete (`mic` = sounddevice, `apps` = Prozess-Audio; Standard beide) |
 | `-NoDesktop` | keine Desktop-Verknüpfung |
+| `-EncryptRecordings` | lokale Aufnahmen verschlüsseln (ohne Angabe wird gefragt) |
+| `-NoEncryptRecordings` | Aufnahmen im Klartext lassen (ohne Angabe wird gefragt) |
 | `-CheckOnly` | nur prüfen, welches Python verwendet würde (keine Installation) |
 
 Der Installer **prüft jeden Python-Kandidaten wirklich** (`-c "import sys, venv; …"`):

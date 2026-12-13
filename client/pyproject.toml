@@ -15,6 +15,9 @@ dependencies = [
     # (wie im Browser). Ohne truststore nutzt httpx certifi.
     "truststore>=0.9",
     "numpy>=1.26",
+    # Optionale Verschlüsselung der lokalen Aufnahmen (AES-256-GCM) und der
+    # Zugangsdaten-Ablage – gleiche Bibliothek wie im Server.
+    "cryptography>=42",
     "soundcard>=0.4.3; sys_platform == 'win32' or sys_platform == 'linux'",
     # Modernes Tk-Design (Sun Valley). Fehlt es, nutzt die GUI ihr Flat-Fallback.
     "sv-ttk>=2.6",

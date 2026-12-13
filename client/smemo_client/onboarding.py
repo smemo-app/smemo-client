@@ -62,6 +62,7 @@ def build_config(
     username: str = "",
     password: str = "",
     ca_bundle: str = "",
+    encrypt_recordings: bool = False,
     api_factory: ApiFactory | None = None,
 ) -> RecorderConfig:
     """Eingaben prüfen und in eine speicherbare Konfiguration überführen.
@@ -70,6 +71,7 @@ def build_config(
     Passwort sind optional: sind sie gefüllt, wird zusätzlich angemeldet – dann
     wird die Sitzung gespeichert, **nie** das Passwort. ``ca_bundle`` ist ein
     optionaler Pfad zu einer PEM-Datei (nur bei eigenem Server-Zertifikat nötig).
+    ``encrypt_recordings`` verschlüsselt künftige lokale Aufnahmen.
     """
     address = normalize_server_url(url)
     token = (token or "").strip()
@@ -89,7 +91,13 @@ def build_config(
     if password and not username:
         raise ValueError("Bitte den Benutzernamen zum Passwort eingeben.")
     if not username:
-        return RecorderConfig(url=address, token=token, ca_bundle=ca_bundle, source="file")
+        return RecorderConfig(
+            url=address,
+            token=token,
+            ca_bundle=ca_bundle,
+            encrypt_recordings=bool(encrypt_recordings),
+            source="file",
+        )
     api = _client(api_factory, address, token, ca_bundle=ca_bundle)
     try:
         api.login(username, password)
@@ -104,6 +112,7 @@ def build_config(
         username=username,
         session_token=session_token,
         ca_bundle=ca_bundle,
+        encrypt_recordings=bool(encrypt_recordings),
         source="file",
     )
 
@@ -176,6 +185,7 @@ class RecorderSetupDialog:
         self.user_var = tk.StringVar(value=current.username)
         self.password_var = tk.StringVar()
         self.ca_var = tk.StringVar(value=current.ca_bundle)
+        self.encrypt_var = tk.BooleanVar(value=bool(current.encrypt_recordings))
 
         self._build(first_run=first_run, source=current.source)
 
@@ -276,8 +286,24 @@ class RecorderSetupDialog:
             justify="left",
         ).grid(row=11, column=0, columnspan=2, sticky="w")
 
+        self.encrypt_check = ttk.Checkbutton(
+            body,
+            text="Lokale Aufnahmen verschlüsseln (AES-256-GCM)",
+            variable=self.encrypt_var,
+        )
+        self.encrypt_check.grid(row=12, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ttk.Label(
+            body,
+            text=(
+                "Empfohlen auf geteilten Geräten. Die Wiedergabe ist dann nur über "
+                "„smemo-client recordings open <datei>“ möglich."
+            ),
+            wraplength=520,
+            justify="left",
+        ).grid(row=13, column=0, columnspan=2, sticky="w")
+
         self.status = ttk.Label(body, text="", wraplength=520, justify="left")
-        self.status.grid(row=12, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.status.grid(row=14, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         hint = {
             "env": "Hinweis: Diese Instanz wurde vom Launcher gestartet – dort gesetzte "
@@ -286,11 +312,11 @@ class RecorderSetupDialog:
         }.get(source, "")
         if hint:
             ttk.Label(body, text=hint, wraplength=520, justify="left").grid(
-                row=13, column=0, columnspan=2, sticky="w", pady=(6, 0)
+                row=15, column=0, columnspan=2, sticky="w", pady=(6, 0)
             )
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=14, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        buttons.grid(row=16, column=0, columnspan=2, sticky="e", pady=(16, 0))
         self.test_button = ttk.Button(buttons, text="Verbindung testen", command=self._test)
         self.test_button.pack(side="left", padx=(0, 8))
         self.save_button = ttk.Button(buttons, text="Speichern", command=self._save)
@@ -335,6 +361,7 @@ class RecorderSetupDialog:
             "username": self.user_var.get(),
             "password": self.password_var.get(),
             "ca_bundle": self.ca_var.get(),
+            "encrypt_recordings": bool(self.encrypt_var.get()),
         }
 
     def _choose_ca(self) -> None:

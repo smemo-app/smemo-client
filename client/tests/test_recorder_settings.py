@@ -223,6 +223,50 @@ def test_ca_bundle_roundtrip_and_env_priority(
     assert resolve_config(path).ca_bundle == "C:/ca.pem"
 
 
+def test_tokens_are_not_stored_in_plain_json(tmp_path: Path) -> None:
+    """Token/Sitzung liegen getrennt (DPAPI bzw. 0600-Datei), nicht in der JSON."""
+    path = tmp_path / "recorder.json"
+    save_config(
+        RecorderConfig(url="http://server:8080", token="geheim", session_token="sitzung"),
+        path,
+    )
+    text = path.read_text(encoding="utf-8")
+    assert "geheim" not in text
+    assert "sitzung" not in text
+    loaded = load_config(path)
+    assert loaded.token == "geheim"
+    assert loaded.session_token == "sitzung"
+
+
+def test_plaintext_token_is_migrated(tmp_path: Path) -> None:
+    """Altbestand: Klartext-Token wandert beim Laden in die geschützte Ablage."""
+    path = tmp_path / "recorder.json"
+    path.write_text(
+        '{"url": "http://server:8080", "token": "alt", "session_token": "sitzung"}',
+        encoding="utf-8",
+    )
+    loaded = load_config(path)
+    assert loaded.token == "alt"
+    assert loaded.session_token == "sitzung"
+    assert "alt" not in path.read_text(encoding="utf-8")
+    assert (tmp_path / "recorder.secrets").is_file()
+
+
+def test_encrypt_recordings_roundtrip_and_env_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "recorder.json"
+    save_config(
+        RecorderConfig(url="http://server:8080", token="t", encrypt_recordings=True), path
+    )
+    assert load_config(path).encrypt_recordings is True
+    monkeypatch.setenv("SMEMO_ENCRYPT_RECORDINGS", "0")
+    monkeypatch.delenv("SMEMO_API", raising=False)
+    monkeypatch.delenv("SMEMO_TOKEN", raising=False)
+    monkeypatch.delenv("SMEMO_CA_BUNDLE", raising=False)
+    assert resolve_config(path).encrypt_recordings is False
+
+
 def test_needs_setup_only_without_address() -> None:
     assert needs_setup(RecorderConfig()) is True
     assert needs_setup(RecorderConfig(url="http://server:8080")) is False

@@ -61,6 +61,44 @@ Gespeichert wird in:
 `SMEMO_TOKEN` haben **Vorrang** – so startet der Launcher das Fenster zum Debuggen.
 Änderungen im Fenster über den Knopf **Einstellungen** (oder `smemo-recorder --settings`).
 
+## Zugangsdaten und Aufnahmen
+
+**Zugangsdaten getrennt:** `recorder.json` enthält nur Adresse, Benutzername,
+CA-Pfad und die Aufnahme-Verschlüsselung. Der Zugangs-Token und das Anmelde-Token
+liegen in `recorder.secrets` daneben – unter Windows per **DPAPI** geschützt (nur
+das angemeldete Konto kann sie lesen), unter Linux/macOS als Datei mit Rechten
+`0600`. Ältere Installationen mit Token im Klartext werden beim Start automatisch
+umgezogen.
+
+**Aufnahmen verschlüsseln (optional):** Der Installer fragt einmalig
+(„Lokale Aufnahmen verschlüsseln?“), unbeaufsichtigt über
+`SMEMO_ENCRYPT_RECORDINGS=1|0` bzw. `-EncryptRecordings`/`-NoEncryptRecordings`.
+Danach entscheidet die Einstellung im Programm (Häkchen im Einrichtungsdialog).
+
+```powershell
+smemo-client recordings encryption on     # einschalten (gilt für neue Aufnahmen)
+smemo-client recordings encryption off
+smemo-client recordings encryption status
+smemo-client recordings seal .\recordings # vorhandene Dateien nachträglich versiegeln
+smemo-client recordings open .\recordings\session\mic.wav   # Klartext-Kopie erzeugen
+```
+
+Verschlüsselt wird mit AES-256-GCM (Chunks zu 1 MiB); der Schlüssel liegt in der
+geschützten Ablage. Wichtig: **ohne `recorder.secrets` sind verschlüsselte
+Aufnahmen nicht mehr lesbar** – die Datei wie eine Schlüsseldatei behandeln.
+`smemo-client record --encrypt-recordings` / `--no-encrypt-recordings` überstimmt
+die Einstellung für einen Lauf.
+
+> **Benutzerkonten:** Ist auf dem Server `SMEMO_BREAK_GLASS=false` gesetzt
+> (Standard), öffnet der reine Zugangs-Token **keine** Daten mehr – der Client
+> braucht dann zusätzlich Benutzername + Passwort (die Sitzung wird gespeichert).
+> Die Setup-Assistenten setzen `true` nur für lokale Installationen, in denen
+> Client/App den Token als Admin-Zugang nutzen sollen.
+
+Der automatische Backend-Start (Projektordner/Launcher) lässt sich mit
+`SMEMO_ALLOW_BACKEND_AUTOSTART=0` abschalten – sinnvoll, wenn `SMEMO_ROOT` auf
+einen fremden oder unsicheren Ordner zeigen könnte.
+
 ## HTTPS & Zertifikate
 
 * **Öffentliches Zertifikat** (Let's Encrypt, echte Domain): nichts zu tun – der

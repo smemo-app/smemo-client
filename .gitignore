@@ -22,6 +22,7 @@ recordings/
 *.secret
 *.token
 recorder.json
+recorder.secrets
 gui-preferences.json
 *.log
 

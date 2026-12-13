@@ -17,6 +17,7 @@ if str(CLIENT_ROOT) not in sys.path:
 
 from smemo_client.levels import mic_key  # noqa: E402
 from smemo_client.recorder import Recorder, RecordOptions  # noqa: E402
+from smemo_client import recordings_crypto  # noqa: E402
 from smemo_client.wavio import pcm16_bytes, read_wav, resample_linear, write_wav  # noqa: E402
 
 
@@ -107,6 +108,31 @@ def test_recorder_offline_mode(tmp_path: Path, wav_file: Path) -> None:
     assert summary["tracks"][0]["uploaded_bytes"] == 0
     assert summary["tracks"][0]["wav"] is not None
     assert "pipeline_started" not in summary
+
+
+def test_recorder_can_encrypt_local_files(
+    tmp_path: Path, wav_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``encrypt_recordings=True``: WAV/PCM liegen danach versiegelt auf der Platte."""
+    monkeypatch.setenv("SMEMO_RECORDER_CONFIG", str(tmp_path / "recorder.json"))
+    options = RecordOptions(
+        source="mic",
+        chunk_seconds=1.0,
+        simulate=wav_file,
+        out_dir=tmp_path / "encrypted",
+        upload=False,
+        encrypt_recordings=True,
+    )
+    summary = Recorder(options, None).run()
+    assert summary["encrypted"], summary
+    assert not summary.get("encryption_error")
+    for item in summary["tracks"]:
+        assert recordings_crypto.is_sealed(item["wav"])
+        assert recordings_crypto.is_sealed(item["pcm"])
+    restored = recordings_crypto.open_file(
+        summary["tracks"][0]["wav"], tmp_path / "open.wav"
+    )
+    assert restored.stat().st_size > 44
 
 
 def test_recorder_forwards_speaker_hint(tmp_path: Path, wav_file: Path) -> None:

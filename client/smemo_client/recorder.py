@@ -13,6 +13,7 @@ import numpy as np
 
 from .capture import CaptureBackend, CaptureStream, MixedStream, MixStream, create_backend
 from .levels import MeteredStream, app_key, mic_key, system_key
+from .recordings_crypto import RecordingCryptoError, seal_paths
 from .wavio import SAMPLE_RATE, pcm16_bytes, write_wav_from_pcm
 
 SOURCE_PLANS: dict[str, list[tuple[str, str]]] = {
@@ -49,6 +50,8 @@ class RecordOptions:
     apps: tuple[int, ...] = ()
     # Simulationsdatei in Echtzeit abspielen (GUI-Demo und Tests).
     simulate_realtime: bool = False
+    # Lokale Aufnahmen (WAV/PCM) nach dem Stoppen verschlüsseln.
+    encrypt_recordings: bool = False
 
 
 @dataclass
@@ -164,6 +167,19 @@ class Recorder:
                     pass
 
         summary = self._summarize(tracks, out_dir)
+        if self.options.encrypt_recordings:
+            # Optional (Installer-Frage): lokale Mitschnitte at rest verschlüsseln.
+            paths = [
+                Path(item[key])
+                for item in summary["tracks"]
+                for key in ("wav", "pcm")
+                if item.get(key)
+            ]
+            try:
+                summary["encrypted"] = [str(path) for path in seal_paths(paths)]
+            except (OSError, RecordingCryptoError) as exc:
+                summary["encryption_error"] = str(exc)
+                summary["errors"].append(f"Verschlüsselung fehlgeschlagen: {exc}")
         if self.options.upload and self.api is not None and not self._has_errors(tracks):
             try:
                 self.api.finish(self._session_id)

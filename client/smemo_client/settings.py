@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import secretstore
+
 APP_DIRNAME = "Smemo"
 CONFIG_FILENAME = "recorder.json"
 ENV_URL = "SMEMO_API"
@@ -43,6 +45,8 @@ ENV_ROOT = "SMEMO_ROOT"
 ENV_CA_BUNDLE = "SMEMO_CA_BUNDLE"
 #: ``1`` erzwingt den Portabel-Modus (``0`` schaltet ihn ab).
 ENV_PORTABLE = "SMEMO_PORTABLE"
+#: ``1`` verschlüsselt lokale Aufnahmen (``0`` schaltet es ab).
+ENV_ENCRYPT_RECORDINGS = "SMEMO_ENCRYPT_RECORDINGS"
 #: Markierungsdatei neben der EXE: Daten bleiben im Programmordner.
 PORTABLE_MARKER = "portable.txt"
 #: Unterordner des portablen Pakets für Konfiguration/Aufnahmen/Protokoll.
@@ -166,7 +170,11 @@ def normalize_server_url(value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class RecorderConfig:
-    """Zugang des Aufnahme-Clients."""
+    """Zugang des Aufnahme-Clients.
+
+    ``token``/``session_token`` landen **nicht** in ``recorder.json``, sondern in
+    der geschützten Ablage (:mod:`smemo_client.secretstore`).
+    """
 
     url: str = ""
     token: str = ""
@@ -174,6 +182,8 @@ class RecorderConfig:
     session_token: str = ""
     #: Optionaler PEM-Bundle mit zusätzlichen Wurzeln (eigene CA, Kombi-Bundle).
     ca_bundle: str = ""
+    #: Lokale Aufnahmen nach dem Stoppen verschlüsseln (AES-256-GCM).
+    encrypt_recordings: bool = False
     source: str = "default"  # env | file | default
 
     @property
@@ -185,21 +195,29 @@ class RecorderConfig:
         """``session`` (Benutzerkonto) oder ``token`` (nur Zugangs-Token)."""
         return "session" if self.session_token else "token"
 
-    def as_dict(self) -> dict[str, str]:
+    def as_dict(self) -> dict[str, str | bool]:
+        """Nicht-geheime Werte für ``recorder.json``."""
         return {
             "url": self.url,
-            "token": self.token,
             "username": self.username,
-            "session_token": self.session_token,
             "ca_bundle": self.ca_bundle,
+            "encrypt_recordings": self.encrypt_recordings,
+        }
+
+    def as_secrets(self) -> dict[str, str]:
+        """Geheime Werte für die geschützte Ablage."""
+        return {
+            "token": self.token,
+            "session_token": self.session_token,
         }
 
 
 def load_config(path: Path | None = None) -> RecorderConfig:
-    """Konfigurationsdatei lesen; fehlende/kaputte Datei → leere Konfiguration.
+    """Konfiguration lesen; fehlende/kaputte Datei → leere Konfiguration.
 
-    ``utf-8-sig``: Editor/Notepad schreiben die Datei gern mit BOM – ohne das
-    würde die gespeicherte Adresse stillschweigend „vergessen".
+    Token und Anmelde-Sitzung werden aus der geschützten Ablage gelesen; ältere
+    Dateien mit ``token``/``session_token`` im Klartext werden automatisch
+    migriert (die Klartextwerte verschwinden dabei aus ``recorder.json``).
     """
     target = path or config_path()
     try:
@@ -213,18 +231,30 @@ def load_config(path: Path | None = None) -> RecorderConfig:
         value = raw.get(key)
         return value.strip() if isinstance(value, str) else ""
 
-    return RecorderConfig(
+    stored = secretstore.load(target)
+    legacy_token = text("token")
+    legacy_session = text("session_token")
+    flag = raw.get("encrypt_recordings")
+    config = RecorderConfig(
         url=text("url"),
-        token=text("token"),
+        token=str(stored.get("token") or legacy_token or ""),
         username=text("username"),
-        session_token=text("session_token"),
+        session_token=str(stored.get("session_token") or legacy_session or ""),
         ca_bundle=text("ca_bundle"),
+        encrypt_recordings=flag if isinstance(flag, bool) else False,
         source="file",
     )
+    if legacy_token or legacy_session:
+        # Migration: Geheimnisse gehören nicht in die Klartextdatei.
+        try:
+            save_config(config, target)
+        except OSError:
+            pass
+    return config
 
 
 def save_config(config: RecorderConfig, path: Path | None = None) -> Path:
-    """Konfiguration schreiben (nur Benutzer darf lesen)."""
+    """Konfiguration schreiben: Einstellungen in ``recorder.json``, Secrets separat."""
     target = path or config_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(config.as_dict(), indent=2, ensure_ascii=False) + "\n"
@@ -235,7 +265,21 @@ def save_config(config: RecorderConfig, path: Path | None = None) -> Path:
             target.chmod(0o600)
         except OSError:
             pass
+    # Token/Sitzung in die geschützte Ablage (DPAPI unter Windows, sonst 0600).
+    values = secretstore.load(target)
+    values.update(dict(config.as_secrets()))
+    secretstore.save(values, target)
     return target
+
+
+def _env_flag(name: str) -> bool | None:
+    """``1/0``-Umgebungsvariable lesen (``None`` = nicht gesetzt)."""
+    value = (os.environ.get(name) or "").strip().lower()
+    if value in {"1", "true", "ja", "yes", "on"}:
+        return True
+    if value in {"0", "false", "nein", "no", "off"}:
+        return False
+    return None
 
 
 def resolve_config(path: Path | None = None) -> RecorderConfig:
@@ -244,7 +288,8 @@ def resolve_config(path: Path | None = None) -> RecorderConfig:
     env_url = (os.environ.get(ENV_URL) or "").strip()
     env_token = (os.environ.get(ENV_TOKEN) or "").strip()
     env_ca = (os.environ.get(ENV_CA_BUNDLE) or "").strip()
-    if not env_url and not env_token and not env_ca:
+    env_encrypt = _env_flag(ENV_ENCRYPT_RECORDINGS)
+    if not env_url and not env_token and not env_ca and env_encrypt is None:
         return stored
     url = stored.url
     if env_url:
@@ -259,6 +304,9 @@ def resolve_config(path: Path | None = None) -> RecorderConfig:
         session_token="" if env_token else stored.session_token,
         # Nur die CA aus der Umgebung: Datei-Eintrag (Benutzerprofil) bleibt sonst.
         ca_bundle=env_ca or stored.ca_bundle,
+        encrypt_recordings=(
+            stored.encrypt_recordings if env_encrypt is None else env_encrypt
+        ),
         source="env" if (env_url or env_token) else stored.source,
     )
 

@@ -58,6 +58,17 @@ def test_without_scripts_no_command(tmp_path: Path) -> None:
     assert backend_start_command(tmp_path, windows=True) is None
 
 
+def test_autostart_can_be_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``SMEMO_ALLOW_BACKEND_AUTOSTART=0`` verhindert den automatischen Start."""
+    root = _project(tmp_path)
+    (root / "scripts" / "start.ps1").write_text("# start\n", encoding="utf-8")
+    monkeypatch.setenv("SMEMO_ALLOW_BACKEND_AUTOSTART", "0")
+    assert backend_start_command(root, windows=True) is None
+    assert backend_start_command(root, windows=False) is None
+
+
 def test_frozen_package_ignores_project_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

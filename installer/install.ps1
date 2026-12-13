@@ -22,6 +22,12 @@
 .PARAMETER NoDesktop
   Keine Desktop-Verknüpfung anlegen.
 
+.PARAMETER EncryptRecordings
+  Lokale Aufnahmen verschlüsseln (ohne Angabe wird gefragt).
+
+.PARAMETER NoEncryptRecordings
+  Lokale Aufnahmen im Klartext lassen (ohne Angabe wird gefragt).
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File installer\install.ps1
 #>
@@ -31,6 +37,8 @@ param(
     [string]$Python = "",
     [string]$Extras = "mic,apps",
     [switch]$NoDesktop,
+    [switch]$EncryptRecordings,
+    [switch]$NoEncryptRecordings,
     [switch]$CheckOnly
 )
 
@@ -192,6 +200,33 @@ if (-not (Test-Path -LiteralPath $exe)) { Fail "Starten-Datei fehlt: $exe" }
 Say "Prüfe Installation …"
 & $venvPython -c "import smemo_client, smemo_client.gui; print('smemo_client', smemo_client.__version__ if hasattr(smemo_client, '__version__') else 'ok')"
 if ($LASTEXITCODE -ne 0) { Fail "Der Client lässt sich nicht importieren." }
+
+# --- 2b) Aufnahmen verschlüsseln? (Frage des Installers) ----------------------
+$encryptRecordings = $null
+if ($EncryptRecordings -and $NoEncryptRecordings) {
+    Fail "-EncryptRecordings und -NoEncryptRecordings schliessen sich aus."
+}
+if ($EncryptRecordings) {
+    $encryptRecordings = $true
+} elseif ($NoEncryptRecordings) {
+    $encryptRecordings = $false
+} elseif ($env:SMEMO_ENCRYPT_RECORDINGS -match '^(1|true|ja|yes|on)$') {
+    $encryptRecordings = $true
+} elseif ($env:SMEMO_ENCRYPT_RECORDINGS -match '^(0|false|nein|no|off)$') {
+    $encryptRecordings = $false
+} else {
+    $answer = Read-Host "Lokale Aufnahmen verschlüsseln (empfohlen auf geteilten Geräten)? (j/N)"
+    $encryptRecordings = $answer -match '^(j|ja|y|yes)$'
+}
+$mode = if ($encryptRecordings) { "on" } else { "off" }
+& $venvPython -m smemo_client recordings encryption $mode
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[!!] Einstellung konnte nicht gespeichert werden (später im Programm änderbar)." -ForegroundColor Yellow
+} elseif ($encryptRecordings) {
+    Say "Aufnahmen: verschlüsselt (Wiedergabe: smemo-client recordings open <datei>)"
+} else {
+    Say "Aufnahmen: unverschlüsselt (im Programm unter Einstellungen änderbar)"
+}
 
 # --- 3) Verknüpfungen --------------------------------------------------------
 function New-Shortcut([string]$path, [string]$target, [string]$workdir, [string]$description, [string]$icon = "", [string]$arguments = "") {

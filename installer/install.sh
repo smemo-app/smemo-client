@@ -56,6 +56,31 @@ say "Installiere Client (Extras: $EXTRAS) …"
 "$VENV_PY" -m pip install --upgrade "$SOURCE[$EXTRAS]"
 "$VENV_PY" -c 'import smemo_client.gui' || die "Client lässt sich nicht importieren."
 
+# Aufnahmen verschlüsseln? (Frage des Installers; mit SMEMO_ENCRYPT_RECORDINGS
+# vorab beantwortbar: 1 = ja, 0 = nein.)
+ENCRYPT_SETTING="${SMEMO_ENCRYPT_RECORDINGS:-}"
+case "$ENCRYPT_SETTING" in
+  1|true|ja|yes|on) MODE=on ;;
+  0|false|nein|no|off) MODE=off ;;
+  "")
+    if [ -t 0 ]; then
+      printf 'Lokale Aufnahmen verschlüsseln (empfohlen auf geteilten Geräten)? (j/N) '
+      read -r answer || answer=""
+      case "$answer" in j|J|y|Y|ja|yes) MODE=on ;; *) MODE=off ;; esac
+    else
+      MODE=off
+    fi
+    ;;
+  *) MODE=off ;;
+esac
+"$VENV_PY" -m smemo_client recordings encryption "$MODE" \
+  || say "Hinweis: Einstellung konnte nicht gespeichert werden (später im Programm änderbar)."
+if [ "$MODE" = "on" ]; then
+  say "Aufnahmen:  verschlüsselt (Wiedergabe: smemo-client recordings open <datei>)"
+else
+  say "Aufnahmen:  unverschlüsselt (im Programm unter Einstellungen änderbar)"
+fi
+
 EXE="$PREFIX/venv/bin/smemo-recorder"
 [ -x "$EXE" ] || die "Starten-Datei fehlt: $EXE"
 

@@ -115,6 +115,14 @@ def find_project_root() -> Path | None:
     return None
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    """Einfache ``1/0``-Umgebungsvariable (leer = ``default``)."""
+    value = (os.environ.get(name) or "").strip().lower()
+    if not value:
+        return default
+    return value not in {"0", "false", "nein", "no", "off"}
+
+
 def backend_start_command(
     project_root: Path | None, *, windows: bool | None = None
 ) -> list[str] | None:
@@ -124,8 +132,13 @@ def backend_start_command(
       (dasselbe Skript wie Launcher/Vorinstallation; regelt die Gruppe „docker“).
     * **Windows** im Projektordner: ``start.ps1 -NoBrowser``.
     * ``None`` = kein lokaler Start möglich (installierte App ohne Projektordner).
+
+    Abschaltbar mit ``SMEMO_ALLOW_BACKEND_AUTOSTART=0`` – sinnvoll, wenn
+    ``SMEMO_ROOT`` auf einen fremden/unsicheren Ordner zeigen könnte.
     """
     if project_root is None:
+        return None
+    if not _env_flag("SMEMO_ALLOW_BACKEND_AUTOSTART", True):
         return None
     root = Path(project_root)
     is_windows = sys.platform.startswith("win") if windows is None else windows
@@ -1392,6 +1405,7 @@ class SmemoGui:
             system_devices=system_devices,
             apps=app_pids,
             out_dir=out_dir,
+            encrypt_recordings=bool(self.config.encrypt_recordings),
         )
         api = self._client()
         recorder = Recorder(
@@ -1476,6 +1490,11 @@ class SmemoGui:
             self._log(
                 f"Spur {track.get('role')}: {track.get('seconds')} s, "
                 f"{track.get('chunks')} Chunks, WAV: {track.get('wav')}"
+            )
+        if summary.get("encrypted"):
+            self._log(
+                "Lokale Aufnahmen verschlüsselt – Wiedergabe: "
+                "smemo-client recordings open <datei>"
             )
         if summary.get("paused_seconds"):
             self._log(f"Pausiert: {summary['paused_seconds']} s (nicht aufgenommen)")

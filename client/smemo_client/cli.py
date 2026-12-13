@@ -11,6 +11,7 @@ from pathlib import Path
 from .api import SmemoApiClient, SmemoApiError
 from .capture import describe_backends
 from .recorder import Recorder, RecordOptions
+from .settings import resolve_config
 
 CA_HELP = (
     "CA-Bundle (PEM) für Server mit eigenem Zertifikat – ohne Angabe gilt der "
@@ -53,6 +54,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Erwartete Sprecherzahl inkl. dir (0 = automatisch)",
     )
     record.add_argument("--no-upload", action="store_true", help="Nur lokal aufnehmen, kein Upload")
+    record.add_argument(
+        "--encrypt-recordings",
+        dest="encrypt_recordings",
+        action="store_true",
+        default=None,
+        help="Lokale Aufnahmen verschlüsseln (überschreibt die Einstellung)",
+    )
+    record.add_argument(
+        "--no-encrypt-recordings",
+        dest="encrypt_recordings",
+        action="store_false",
+        help="Lokale Aufnahmen im Klartext behalten (überschreibt die Einstellung)",
+    )
     record.add_argument("--api", default="http://127.0.0.1:8080")
     record.add_argument("--token", default=None)
     record.add_argument("--ca-bundle", default=None, help=CA_HELP)
@@ -86,6 +100,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Andere Konfigurationsdatei (Standard: recorder.json im Benutzerprofil)",
     )
+
+    recordings = subparsers.add_parser(
+        "recordings",
+        help="Lokale Aufnahmen verschlüsseln/entsperren (Einstellung oder einzelne Datei)",
+    )
+    rec_sub = recordings.add_subparsers(dest="recordings_command", required=True)
+    encryption = rec_sub.add_parser(
+        "encryption", help="Verschlüsselung der Aufnahmen ein-/ausschalten oder anzeigen"
+    )
+    encryption.add_argument("state", choices=["on", "off", "status"])
+    encryption.add_argument("--config", default=None, help="Andere recorder.json")
+    seal = rec_sub.add_parser("seal", help="Datei/Ordner jetzt verschlüsseln")
+    seal.add_argument("path")
+    seal.add_argument("--config", default=None, help="Andere recorder.json")
+    open_file_cmd = rec_sub.add_parser(
+        "open", help="Verschlüsselte Aufnahme lesbar machen (Kopie)"
+    )
+    open_file_cmd.add_argument("path")
+    open_file_cmd.add_argument("--out", default=None, help="Zieldatei der Klartext-Kopie")
+    open_file_cmd.add_argument("--config", default=None, help="Andere recorder.json")
 
     gui = subparsers.add_parser(
         "gui",
@@ -125,6 +159,12 @@ def _print_devices(as_json: bool) -> int:
 
 
 def _handle_record(args: argparse.Namespace) -> int:
+    config = resolve_config()
+    encrypt = (
+        config.encrypt_recordings
+        if getattr(args, "encrypt_recordings", None) is None
+        else bool(args.encrypt_recordings)
+    )
     options = RecordOptions(
         source=args.source,
         title=args.title,
@@ -140,6 +180,7 @@ def _handle_record(args: argparse.Namespace) -> int:
         upload=not args.no_upload,
         backend=args.backend,
         speakers=max(0, int(args.speakers or 0)),
+        encrypt_recordings=encrypt,
     )
     api = None
     if options.upload:
@@ -191,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
         return _handle_upload(args)
     if args.command == "trust":
         return _handle_trust(args)
+    if args.command == "recordings":
+        return _handle_recordings(args)
     if args.command == "gui":
         return _handle_gui(args)
     parser.print_help()
@@ -280,4 +323,65 @@ def _handle_trust(args: argparse.Namespace) -> int:
     print(f"Eingetragen in: {path}")
     print("Prüfen: smemo-client health --api https://<server>:8443 --token <token>")
     return 0
+
+
+def _handle_recordings(args: argparse.Namespace) -> int:
+    """Verschlüsselung der lokalen Aufnahmen: Einstellung, Versiegeln, Öffnen."""
+    from dataclasses import replace
+
+    from .recordings_crypto import RecordingCryptoError, is_sealed, open_file, seal_paths
+    from .settings import config_path, load_config, save_config
+
+    config_file = (
+        Path(args.config).expanduser() if getattr(args, "config", None) else config_path()
+    )
+    action = getattr(args, "recordings_command", "")
+    try:
+        if action == "encryption":
+            config = load_config(config_file)
+            if args.state == "status":
+                state = "an" if config.encrypt_recordings else "aus"
+                print(f"Verschlüsselung lokaler Aufnahmen: {state} ({config_file})")
+                return 0
+            enabled = args.state == "on"
+            save_config(replace(config, encrypt_recordings=enabled), config_file)
+            print(
+                "Verschlüsselung lokaler Aufnahmen "
+                + ("eingeschaltet" if enabled else "ausgeschaltet")
+                + f": {config_file}"
+            )
+            if enabled:
+                print("Neue Aufnahmen werden nach dem Stoppen als AES-256-GCM versiegelt.")
+                print("Lesbar machen: smemo-client recordings open <datei>")
+            return 0
+
+        target = Path(args.path).expanduser()
+        if not target.exists():
+            print(f"FEHLER: Pfad nicht gefunden: {target}", file=sys.stderr)
+            return 1
+        if action == "seal":
+            if target.is_dir():
+                candidates = [
+                    item
+                    for item in sorted(target.rglob("*"))
+                    if item.is_file() and not is_sealed(item)
+                ]
+            else:
+                candidates = [target]
+            sealed = seal_paths(candidates, config_file=config_file)
+            print(f"{len(sealed)} Datei(en) verschlüsselt in {target}")
+            return 0
+        if action == "open":
+            out = Path(args.out).expanduser() if getattr(args, "out", None) else None
+            written = open_file(target, out, config_file=config_file)
+            print(f"Klartext-Kopie: {written}")
+            return 0
+    except RecordingCryptoError as exc:
+        print(f"FEHLER: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"FEHLER: {exc}", file=sys.stderr)
+        return 1
+    print("FEHLER: Unbekannter recordings-Befehl.", file=sys.stderr)
+    return 2
 

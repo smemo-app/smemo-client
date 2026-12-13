@@ -152,6 +152,18 @@ def test_build_config_keeps_ca_bundle(tmp_path: Path) -> None:
     assert config.as_dict()["ca_bundle"] == str(ca)
 
 
+def test_build_config_keeps_encryption_flag() -> None:
+    """Die Installer-Frage landet in der Konfiguration (nicht nur in einer Anzeige)."""
+    config = build_config(
+        url="http://server:8080",
+        token="gate",
+        encrypt_recordings=True,
+        api_factory=FakeApi,
+    )
+    assert config.encrypt_recordings is True
+    assert config.as_dict()["encrypt_recordings"] is True
+
+
 def test_build_config_rejects_missing_ca_file(tmp_path: Path) -> None:
     with pytest.raises(ValueError) as excinfo:
         build_config(
