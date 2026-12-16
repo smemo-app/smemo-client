@@ -67,6 +67,21 @@ git tag v0.6.0
 git push origin v0.6.0
 ```
 
+### Dev-Pre-Release (nur `dev`)
+
+Ein Vorab-Release für den Branch `dev` bekommt einen Tag mit `-dev`:
+
+```bash
+git tag v0.6.0-dev.1
+git push origin v0.6.0-dev.1
+```
+
+Der Workflow hängt die Pakete an ein **Pre-Release**; es erscheint nicht als
+„Latest“ und `main` bleibt unverändert. Der Tag existiert nur auf `dev`, solange
+`main` nicht bis dorthin weitergeschoben wird. GitHub-Releases selbst sind
+repo-weit sichtbar – gemeint ist hier die Trennung des Tags/Commits vom Branch
+`main`; herunterladbar ist das Dev-Paket über die Release-Seite.
+
 * Öffentliches Repository → GitHub Actions ist **unbegrenzt kostenlos**
   (auch Windows-Runner). Privat: 2.000 Minuten/Monat im Free-Plan, Windows
   zählt doppelt.
