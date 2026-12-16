@@ -63,8 +63,8 @@ Requests beide Plattformen und legt die Pakete als Artefakt ab. Bei einem
 
 ```bash
 # Version an zwei Stellen erhöhen (pyproject.toml und __init__.py), dann:
-git tag v0.5.4
-git push origin v0.5.4
+git tag v0.6.0
+git push origin v0.6.0
 ```
 
 * Öffentliches Repository → GitHub Actions ist **unbegrenzt kostenlos**

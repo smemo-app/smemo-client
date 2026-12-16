@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from typing import ClassVar
+
 import pytest
 
 CLIENT_ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +17,7 @@ from smemo_client.api import SmemoApiError  # noqa: E402
 from smemo_client.onboarding import (  # noqa: E402
     build_config,
     probe_connection,
+    register_account,
 )
 from smemo_client.settings import RecorderConfig  # noqa: E402
 
@@ -22,7 +25,7 @@ from smemo_client.settings import RecorderConfig  # noqa: E402
 class FakeApi:
     """Ersatz für ``SmemoApiClient`` ohne Netzwerk."""
 
-    instances: list["FakeApi"] = []
+    instances: ClassVar[list[FakeApi]] = []
     fail_health = False
 
     def __init__(
@@ -63,6 +66,13 @@ class FakeApi:
         if self.session_token:
             return {"authenticated": True, "user": {"username": "anna", "role": "admin"}}
         return {"authenticated": False, "user": None}
+
+    def register(self, username: str, password: str) -> dict[str, object]:
+        self.calls.append(("register", username, password))
+        if password == "backendfehler":
+            raise SmemoApiError("POST /api/auth/register -> 400: Benutzername vergeben")
+        self.session_token = "sitzung-neu"
+        return {"user": {"username": username, "role": "user"}}
 
     def list_sessions(self) -> list[dict[str, object]]:
         self.calls.append("list")
@@ -223,3 +233,95 @@ def test_probe_connection_reports_errors() -> None:
     ok, detail = probe_connection(RecorderConfig(), api_factory=FakeApi)
     assert ok is False
     assert "Adresse" in detail
+
+
+# -- Selbst-Registrierung ------------------------------------------------------
+def test_register_account_creates_and_returns_session() -> None:
+    username, session = register_account(
+        url="server:8080",
+        token="gate",
+        username="anna",
+        password="geheim1234",
+        password_confirm="geheim1234",
+        api_factory=FakeApi,
+    )
+
+    assert username == "anna"
+    assert session == "sitzung-neu"
+    api = FakeApi.instances[0]
+    assert api.url == "http://server:8080"
+    assert api.token == "gate"
+    assert api.calls == [("register", "anna", "geheim1234")]
+    assert api.closed is True
+
+
+def test_register_account_validates_inputs() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        register_account(
+            url="server:8080",
+            token="",
+            username="anna",
+            password="geheim1234",
+            api_factory=FakeApi,
+        )
+    assert "Zugangs-Token" in str(excinfo.value)
+
+    with pytest.raises(ValueError) as excinfo:
+        register_account(
+            url="server:8080",
+            token="gate",
+            username="an",
+            password="geheim1234",
+            api_factory=FakeApi,
+        )
+    assert "3 Zeichen" in str(excinfo.value)
+
+    with pytest.raises(ValueError) as excinfo:
+        register_account(
+            url="server:8080",
+            token="gate",
+            username="anna",
+            password="kurz",
+            api_factory=FakeApi,
+        )
+    assert "10 Zeichen" in str(excinfo.value)
+
+    with pytest.raises(ValueError) as excinfo:
+        register_account(
+            url="server:8080",
+            token="gate",
+            username="anna",
+            password="geheim1234",
+            password_confirm="anders12345",
+            api_factory=FakeApi,
+        )
+    assert "stimmen nicht" in str(excinfo.value)
+
+
+def test_register_account_reports_backend_error() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        register_account(
+            url="server:8080",
+            token="gate",
+            username="anna",
+            password="backendfehler",
+            api_factory=FakeApi,
+        )
+    assert "Registrierung fehlgeschlagen" in str(excinfo.value)
+
+
+def test_build_config_uses_existing_session() -> None:
+    """Nach der Registrierung liegt die Sitzung vor – kein zweiter Login."""
+    config = build_config(
+        url="server:8080",
+        token="gate",
+        username="anna",
+        password="",
+        session_token="sitzung-neu",
+        api_factory=FakeApi,
+    )
+
+    assert config.username == "anna"
+    assert config.session_token == "sitzung-neu"
+    assert config.mode == "session"
+    assert FakeApi.instances == []

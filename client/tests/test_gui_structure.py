@@ -19,6 +19,7 @@ REQUIRED_METHODS = (
     "_handle_event",
     "_client",
     "_open_settings",
+    "_open_account",
     "_update_timer",
     "_apply_easy_levels",
     "_apply_easy_defaults",

@@ -46,6 +46,7 @@ from .levels import (
     rms_to_percent,
     system_key,
 )
+from .account import AccountDialog
 from .onboarding import RecorderSetupDialog
 from .recorder import Recorder, RecordOptions
 from .settings import (
@@ -664,6 +665,9 @@ class SmemoGui:
         self.browser_button.pack(side="right", padx=(6, 0))
         ttk.Button(header, text="Neu verbinden", command=self._reconnect).pack(side="right")
         ttk.Button(header, text="Einstellungen", command=self._open_settings).pack(
+            side="right", padx=(0, 6)
+        )
+        ttk.Button(header, text="Konto & Sicherheit", command=self._open_account).pack(
             side="right", padx=(0, 6)
         )
 
@@ -1569,16 +1573,41 @@ class SmemoGui:
         saved = dialog.show()
         if saved is None:
             return
+        self._apply_config(saved)
+
+    def _apply_config(self, saved: RecorderConfig, *, reason: str = "") -> None:
+        """Neue Konfiguration übernehmen, protokollieren und neu verbinden."""
         self.config = saved
         self.api_url = saved.url
         self.token = saved.token
         self.session_token = saved.session_token
         self.ca_bundle = saved.ca_bundle
         self._log(f"Einstellungen gespeichert: {self.config_file}")
+        if reason:
+            self._log(reason)
         self._log(f"Backend-Ziel: {self.api_url}")
+        if self.session_token:
+            self._log(
+                f"Anmeldung: Benutzerkonto {saved.username or ''}".rstrip()
+            )
+        else:
+            self._log("Anmeldung: Zugangs-Token (kein Benutzerkonto)")
         if self.ca_bundle:
             self._log(f"TLS: eigene CA aus {self.ca_bundle}")
         self._reconnect()
+
+    def _open_account(self) -> None:
+        """Konto & Sicherheit: Passwort, 2FA, Anmeldeverlauf, Abmelden."""
+        dialog = AccountDialog(
+            self.root,
+            config=self.config,
+            config_file=self.config_file,
+            on_saved=lambda config: self._apply_config(
+                config, reason="Konto aktualisiert"
+            ),
+            on_open_settings=self._open_settings,
+        )
+        dialog.show()
 
     def _reconnect(self) -> None:
         self._connected = False

@@ -51,6 +51,10 @@ zugeordnet werden sollen.
 * **2FA-Code** (optional): nur nötig, wenn im Web-Konto unter *Sicherheit* eine
   Zwei-Faktor-Authentifizierung aktiviert wurde. Der 6-stellige Code aus der
   Authenticator-App wird ebenfalls **nicht** gespeichert.
+* **Konto erstellen:** Der Knopf **„Konto erstellen …“** legt mit dem
+  Zugangs-Token ein eigenes Benutzerkonto an (Selbst-Registrierung wie in der
+  Web-App, Rolle `user`). Die Sitzung wird direkt übernommen – Passwort und
+  2FA-Code werden nie gespeichert.
 
 Gespeichert wird in:
 
@@ -150,6 +154,23 @@ python -m smemo_client upload C:\pfad\meeting.m4a --title "Kunde XY" --speakers 
 
 # Ohne Audio-Hardware testen: WAV-Datei "live" einspielen
 python -m smemo_client record --simulate C:\pfad\test.wav --source mic --duration 6
+
+# Konto: registrieren, anmelden (mit 2FA), Status, abmelden
+python -m smemo_client register --api https://smemo.example.org --token <gate> `
+  --username anna --password "Mindestens10Zeichen"
+python -m smemo_client login --username anna --password "Mindestens10Zeichen" --totp 123456
+python -m smemo_client whoami
+python -m smemo_client logout
+
+# 2FA verwalten (nach dem Login)
+python -m smemo_client totp status
+python -m smemo_client totp setup            # Secret + otpauth://-URI ausgeben
+python -m smemo_client totp enable 123456
+python -m smemo_client totp disable          # fragt Passwort (+ Code) ab
+
+# Passwort ändern (beendet die Sitzung; danach neu anmelden)
+python -m smemo_client password change
+python -m smemo_client logins --limit 20
 ```
 
 ## Aufnahme-Fenster (GUI)
@@ -171,6 +192,9 @@ Ausgänge und Anwendungen und bietet:
 * **Pegelanzeige** je Quelle als runder Balken mit Spitzenhalter und dB-Wert
   (Vorhören im Leerlauf, live während der Aufnahme),
 * **Start / Pause / Stopp** inklusive Titel, Sprache, Sprecherzahl und Live-Vorschau,
+* **Konto & Sicherheit** (Knopf im Kopfbereich): Status, Abmelden, Passwort ändern,
+  2FA einrichten/aktivieren/deaktivieren (Secret + URI, QR-Code im Browser) und
+  Anmeldeverlauf – dieselben Konto-Funktionen wie in der Web-App,
 * helles/dunkles Design: `SMEMO_GUI_THEME=dark`.
 
 Sprache: „automatisch erkennen“ (Standard), Deutsch, **Schweizerdeutsch (Mundart)**,

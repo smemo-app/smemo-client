@@ -181,39 +181,32 @@ class SmemoApiClient:
         """Anmeldezustand (``authenticated``, ``user``) – immer 200."""
         return self._request("GET", "/api/auth/me").json()
 
-    def login(
-        self, username: str, password: str, totp: str | None = None
-    ) -> dict[str, Any]:
-        """Anmeldung mit Benutzerkonto; die Sitzung wird als Bearer-Token genutzt.
+    def auth_status(self) -> dict[str, Any]:
+        """Öffentlicher Auth-Status (Mehrbenutzer, Registrierung, Gate, HTTPS)."""
+        return self._request("GET", "/api/auth/status").json()
 
-        Das Backend setzt das Anmelde-Token nur als Cookie. Deshalb läuft die
-        Anmeldung über einen eigenen Client **ohne** Cookie-Speicher: so bleibt
-        der Haupt-Client cookie-frei und die CSRF-Prüfung (die nur bei
-        Cookie-Anmeldung greift) wird nicht ausgelöst.
+    def _post_session(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """POST, das eine Benutzer-Sitzung als Cookie liefert (Login/Registrierung).
 
-        ``totp`` ist der 6-stellige Code der Authenticator-App – nur nötig,
-        wenn für das Konto 2FA aktiviert ist.
+        Das Backend setzt das Anmelde-Token nur als Cookie. Deshalb läuft der
+        Aufruf über einen eigenen Client **ohne** Cookie-Speicher: so bleibt der
+        Haupt-Client cookie-frei und die CSRF-Prüfung (nur bei Cookie-Anmeldung)
+        wird nicht ausgelöst. Der Cookie-Wert wird als Bearer-Token übernommen.
         """
-        payload = {"username": username, "password": password}
-        code = (totp or "").strip()
-        if code:
-            payload["totp"] = code
         try:
             with httpx.Client(
                 base_url=self.base_url,
                 timeout=httpx.Timeout(self._timeout, connect=10.0),
                 verify=self._verify,
             ) as plain:
-                response = plain.post(
-                    "/api/auth/login", json=payload, headers=self._headers()
-                )
+                response = plain.post(path, json=payload, headers=self._headers())
         except httpx.HTTPError as exc:
             raised = SmemoApiError(
                 f"Backend nicht erreichbar ({self.base_url}): {describe_transport_error(exc)}"
             )
             raise raised from exc
         if response.status_code >= 400:
-            raise SmemoApiError(self._error_detail(response, "POST", "/api/auth/login"))
+            raise SmemoApiError(self._error_detail(response, "POST", path))
         session_token = response.cookies.get(SESSION_COOKIE) or ""
         if not session_token:
             raise SmemoApiError("Anmeldung lieferte keine Sitzung (Cookie fehlt).")
@@ -221,6 +214,33 @@ class SmemoApiClient:
         self.session_token = session_token
         self.user = dict(body.get("user") or {})
         return body
+
+    def login(
+        self, username: str, password: str, totp: str | None = None
+    ) -> dict[str, Any]:
+        """Anmeldung mit Benutzerkonto; die Sitzung wird als Bearer-Token genutzt.
+
+        ``totp`` ist der 6-stellige Code der Authenticator-App – nur nötig,
+        wenn für das Konto 2FA aktiviert ist. Fehlt der Code, antwortet das
+        Backend mit „2FA-Code erforderlich.“ (das Einrichtungsfenster blendet
+        das Feld dann ein).
+        """
+        payload = {"username": username, "password": password}
+        code = (totp or "").strip()
+        if code:
+            payload["totp"] = code
+        return self._post_session("/api/auth/login", payload)
+
+    def register(self, username: str, password: str) -> dict[str, Any]:
+        """Konto anlegen (Selbst-Registrierung; benötigt den Zugangs-Token).
+
+        Neue Konten haben immer die Rolle ``user``. Die Antwort enthält bereits
+        die Sitzung – der Client kann direkt weiterarbeiten.
+        """
+        return self._post_session(
+            "/api/auth/register", {"username": username, "password": password}
+        )
+
 
     def logout(self) -> None:
         if not self.session_token:
@@ -230,6 +250,46 @@ class SmemoApiClient:
         finally:
             self.session_token = ""
             self.user = {}
+
+    # -- Konto & Sicherheit ---------------------------------------------------
+    def totp_status(self) -> dict[str, Any]:
+        """2FA-Status des eigenen Kontos (``enabled``, ``confirmed_at``)."""
+        return self._request("GET", "/api/auth/totp").json()
+
+    def start_totp_setup(self) -> dict[str, Any]:
+        """Neues 2FA-Secret erzeugen (noch deaktiviert). Liefert Secret/URI/QR."""
+        return self._request("POST", "/api/auth/totp/setup").json()
+
+    def enable_totp(self, code: str) -> dict[str, Any]:
+        """2FA nach erfolgreicher Code-Prüfung aktivieren."""
+        return self._request(
+            "POST", "/api/auth/totp/enable", json={"code": (code or "").strip()}
+        ).json()
+
+    def disable_totp(self, password: str, code: str | None = None) -> dict[str, Any]:
+        """2FA deaktivieren (Passwort; bei aktivem 2FA zusätzlich Code)."""
+        payload: dict[str, Any] = {"password": password}
+        if (code or "").strip():
+            payload["code"] = code.strip()
+        return self._request("POST", "/api/auth/totp/disable", json=payload).json()
+
+    def change_password(self, current_password: str, new_password: str) -> dict[str, Any]:
+        """Eigenes Passwort ändern (nur mit Benutzerkonto)."""
+        return self._request(
+            "POST",
+            "/api/auth/password",
+            json={
+                "current_password": current_password,
+                "new_password": new_password,
+            },
+        ).json()
+
+    def login_history(self, limit: int = 25) -> list[dict[str, Any]]:
+        """Eigene Anmelde-Historie (neueste zuerst)."""
+        payload = self._request(
+            "GET", "/api/auth/logins", params={"limit": max(1, min(100, int(limit)))}
+        ).json()
+        return list(payload.get("events") or [])
 
     def create_capture(
         self,
