@@ -351,6 +351,27 @@ class SmemoApiClient:
     def list_sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/sessions").json().get("sessions", [])
 
+    def list_tags(self) -> list[dict[str, Any]]:
+        """Farbige Tags des Kontos."""
+        return self._request("GET", "/api/tags").json().get("tags", [])
+
+    def set_session_tags(
+        self, session_id: str, tags: list[dict[str, str]]
+    ) -> list[dict[str, Any]]:
+        return (
+            self._request("PUT", f"/api/sessions/{session_id}/tags", json={"tags": tags})
+            .json()
+            .get("tags", [])
+        )
+
+    def set_session_favorite(self, session_id: str, value: bool) -> dict[str, Any]:
+        return self._request(
+            "PATCH", f"/api/sessions/{session_id}", json={"favorite": bool(value)}
+        ).json()
+
+    def delete_session(self, session_id: str) -> None:
+        self._request("DELETE", f"/api/sessions/{session_id}")
+
     # -- Chat -----------------------------------------------------------------
     def chat_models(self) -> dict[str, Any]:
         """Provider + Modelle inkl. Stärke und Fähigkeiten (für die Modellwahl)."""

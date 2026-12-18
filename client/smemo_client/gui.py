@@ -49,6 +49,7 @@ from .levels import (
 from .account import AccountDialog
 from .chat import ChatDialog
 from .onboarding import RecorderSetupDialog
+from .recordings import RecordingsDialog
 from .recorder import Recorder, RecordOptions
 from .settings import (
     RecorderConfig,
@@ -672,6 +673,9 @@ class SmemoGui:
             side="right", padx=(0, 6)
         )
         ttk.Button(header, text="Chat", command=self._open_chat).pack(
+            side="right", padx=(0, 6)
+        )
+        ttk.Button(header, text="Aufnahmen", command=self._open_recordings).pack(
             side="right", padx=(0, 6)
         )
 
@@ -1616,6 +1620,15 @@ class SmemoGui:
     def _open_chat(self) -> None:
         """Chat: freie Unterhaltung mit dem Modell (verschlüsselt gespeichert)."""
         dialog = ChatDialog(
+            self.root,
+            config=self.config,
+            config_file=self.config_file,
+        )
+        dialog.show()
+
+    def _open_recordings(self) -> None:
+        """Aufnahmen: Tags und Favoriten verwalten."""
+        dialog = RecordingsDialog(
             self.root,
             config=self.config,
             config_file=self.config_file,

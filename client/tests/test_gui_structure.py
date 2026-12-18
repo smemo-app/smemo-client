@@ -21,6 +21,7 @@ REQUIRED_METHODS = (
     "_open_settings",
     "_open_account",
     "_open_chat",
+    "_open_recordings",
     "_update_timer",
     "_apply_easy_levels",
     "_apply_easy_defaults",
