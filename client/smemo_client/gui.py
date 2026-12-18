@@ -47,6 +47,7 @@ from .levels import (
     system_key,
 )
 from .account import AccountDialog
+from .chat import ChatDialog
 from .onboarding import RecorderSetupDialog
 from .recorder import Recorder, RecordOptions
 from .settings import (
@@ -668,6 +669,9 @@ class SmemoGui:
             side="right", padx=(0, 6)
         )
         ttk.Button(header, text="Konto & Sicherheit", command=self._open_account).pack(
+            side="right", padx=(0, 6)
+        )
+        ttk.Button(header, text="Chat", command=self._open_chat).pack(
             side="right", padx=(0, 6)
         )
 
@@ -1606,6 +1610,15 @@ class SmemoGui:
                 config, reason="Konto aktualisiert"
             ),
             on_open_settings=self._open_settings,
+        )
+        dialog.show()
+
+    def _open_chat(self) -> None:
+        """Chat: freie Unterhaltung mit dem Modell (verschlüsselt gespeichert)."""
+        dialog = ChatDialog(
+            self.root,
+            config=self.config,
+            config_file=self.config_file,
         )
         dialog.show()
 

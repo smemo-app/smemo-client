@@ -350,6 +350,83 @@ class SmemoApiClient:
     def list_sessions(self) -> list[dict[str, Any]]:
         return self._request("GET", "/api/sessions").json().get("sessions", [])
 
+    # -- Chat -----------------------------------------------------------------
+    def chat_models(self) -> dict[str, Any]:
+        """Provider + Modelle inkl. Stärke und Fähigkeiten (für die Modellwahl)."""
+        return self._request("GET", "/api/chat/models").json()
+
+    def chat_skills(self) -> list[dict[str, Any]]:
+        """Umschaltbare Chat-Skills (eingebaut + benutzerdefiniert)."""
+        return self._request("GET", "/api/chat/skills").json().get("skills", [])
+
+    def list_chats(self, search: str = "") -> list[dict[str, Any]]:
+        params = {"search": search} if search.strip() else None
+        return self._request("GET", "/api/chats", params=params).json().get("chats", [])
+
+    def create_chat(
+        self,
+        *,
+        title: str = "",
+        provider: str = "",
+        model: str = "",
+        skills: list[str] | None = None,
+    ) -> dict[str, Any]:
+        payload = {
+            "title": title,
+            "provider": provider,
+            "model": model,
+            "skills": list(skills or []),
+        }
+        return self._request("POST", "/api/chats", json=payload).json().get("chat", {})
+
+    def get_chat(self, chat_id: str) -> dict[str, Any]:
+        """Chat inkl. ``messages`` (verschlüsselt auf dem Server)."""
+        return self._request("GET", f"/api/chats/{chat_id}").json()
+
+    def update_chat(self, chat_id: str, **fields: Any) -> dict[str, Any]:
+        return (
+            self._request("PATCH", f"/api/chats/{chat_id}", json=fields)
+            .json()
+            .get("chat", {})
+        )
+
+    def delete_chat(self, chat_id: str) -> None:
+        self._request("DELETE", f"/api/chats/{chat_id}")
+
+    def send_chat_message(
+        self,
+        chat_id: str,
+        *,
+        content: str,
+        provider: str = "",
+        model: str = "",
+        attachments: list[str] | None = None,
+    ) -> dict[str, Any]:
+        payload = {
+            "content": content,
+            "provider": provider,
+            "model": model,
+            "attachments": list(attachments or []),
+        }
+        return self._request(
+            "POST", f"/api/chats/{chat_id}/messages", json=payload
+        ).json()
+
+    def upload_chat_attachment(self, chat_id: str, path: Path) -> dict[str, Any]:
+        """Datei/Bild an einen Chat anhängen (verschlüsselt gespeichert)."""
+        path = Path(path)
+        if not path.is_file():
+            raise SmemoApiError(f"Datei nicht gefunden: {path}")
+        with path.open("rb") as handle:
+            files = {"file": (path.name, handle, "application/octet-stream")}
+            return (
+                self._request(
+                    "POST", f"/api/chats/{chat_id}/attachments", files=files
+                )
+                .json()
+                .get("attachment", {})
+            )
+
     def upload_file(
         self,
         path: Path,
