@@ -2,7 +2,12 @@
 
 Freie Unterhaltung mit dem Modell – getrennt von den Aufnahmen. Links die
 Chat-Liste (neu/löschen), rechts der Verlauf; unten die Eingabe mit Modellwahl,
-Fähigkeiten-Anzeige, umschaltbaren Skills und Anhang.
+Fähigkeiten-Anzeige, umschaltbaren Skills, Anhang und „Denken anzeigen“.
+
+Die Antwort wird **gestreamt**: Die eigene Nachricht erscheint sofort, danach
+„denkt nach …“, dann die Antwort Stück für Stück. Der Denktext von
+Reasoning-Modellen wird mitgespeichert und lässt sich ein-/ausblenden (gilt für
+vergangene und neue Nachrichten).
 
 Die Netzwerkaufrufe laufen im Hintergrund-Thread; Tk wird nur im Hauptthread
 angefasst (gleiches Muster wie :mod:`smemo_client.account`).
@@ -23,9 +28,16 @@ from .settings import RecorderConfig
 
 ApiFactory = Callable[..., SmemoApiClient]
 
+CAPABILITY_LABELS = {
+    "text": "Text",
+    "vision": "Bilder",
+    "audio": "Audio",
+    "tools": "Werkzeuge",
+}
+
 
 class ChatDialog:
-    """Unterhaltung mit dem Modell: Chats verwalten, Nachrichten senden."""
+    """Unterhaltung mit dem Modell: Chats verwalten, Nachrichten senden/streamen."""
 
     def __init__(
         self,
@@ -45,8 +57,12 @@ class ChatDialog:
         self._skills: list[dict[str, Any]] = []
         self._model_by_label: dict[str, dict[str, Any]] = {}
         self._current: dict[str, Any] | None = None
+        self._messages: list[dict[str, Any]] = []
         self._pending: list[dict[str, Any]] = []
         self._skill_vars: dict[str, tk.BooleanVar] = {}
+        self._stream: dict[str, Any] | None = None
+        self._user_msg: dict[str, Any] | None = None
+        self._dirty = False
         self._build(root)
         self._load_catalog()
         self._load_chats()
@@ -56,7 +72,7 @@ class ChatDialog:
         dialog = tk.Toplevel(root)
         self._dialog = dialog
         dialog.title("Smemo – Chat")
-        dialog.geometry("900x640")
+        dialog.geometry("900x660")
         dialog.minsize(760, 520)
         if root.winfo_viewable():
             try:
@@ -89,10 +105,10 @@ class ChatDialog:
         # Rechte Spalte: Verlauf + Eingabe
         right = ttk.Frame(panes, padding=6)
         panes.add(right, weight=3)
-        self.title_var = tk.StringVar()
         title_row = ttk.Frame(right)
         title_row.pack(fill="x")
         ttk.Label(title_row, text="Titel").pack(side="left")
+        self.title_var = tk.StringVar()
         self.title_entry = ttk.Entry(title_row, textvariable=self.title_var)
         self.title_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.title_entry.bind("<FocusOut>", lambda _event: self._rename_chat())
@@ -101,6 +117,7 @@ class ChatDialog:
         self.messages.pack(fill="both", expand=True, pady=(6, 6))
         self.messages.tag_configure("user", foreground="#1d4ed8")
         self.messages.tag_configure("assistant", foreground="#0f172a")
+        self.messages.tag_configure("thinking", foreground="#64748b")
         self.messages.tag_configure("error", foreground="#b91c1c")
         self.messages.tag_configure("meta", foreground="#64748b")
 
@@ -117,9 +134,18 @@ class ChatDialog:
         self.caps_label = ttk.Label(right, text="", foreground="#64748b")
         self.caps_label.pack(anchor="w", pady=(2, 4))
 
-        # Skills
-        self.skills_frame = ttk.Labelframe(right, text="Skills")
-        self.skills_frame.pack(fill="x", pady=(0, 6))
+        # Skills + Denk-Anzeige
+        options_row = ttk.Frame(right)
+        options_row.pack(fill="x")
+        self.skills_frame = ttk.Labelframe(options_row, text="Skills")
+        self.skills_frame.pack(side="left", fill="x", expand=True)
+        self.show_thinking = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            options_row,
+            text="Denken anzeigen",
+            variable=self.show_thinking,
+            command=self._render_transcript,
+        ).pack(side="right", padx=(8, 0))
 
         # Anhänge
         self.pending_label = ttk.Label(right, text="", foreground="#64748b")
@@ -157,7 +183,11 @@ class ChatDialog:
             ca_bundle=self.config.ca_bundle,
         )
 
+    def _post(self, handler: Callable[[Any], None] | None, payload: Any) -> None:
+        self._queue.put((handler, payload))
+
     def _run(self, work: Callable[[], Any], done: Callable[[Any], None], *, busy: str) -> None:
+        """Einmalige Hintergrund-Aktion; Ergebnis wird im Hauptthread verarbeitet."""
         if self._busy:
             return
         self._busy = True
@@ -167,26 +197,36 @@ class ChatDialog:
             try:
                 result = work()
             except Exception as exc:  # noqa: BLE001 - Meldung statt Absturz
-                self._queue.put((None, exc))
+                self._post(None, exc)
             else:
-                self._queue.put((done, result))
+                def wrapped(payload: Any, _done: Callable[[Any], None] = done) -> None:
+                    self._busy = False
+                    _done(payload)
+
+                self._post(wrapped, result)
 
         threading.Thread(target=runner, daemon=True).start()
-        self._dialog.after(100, self._poll)
+        self._dialog.after(60, self._poll)
 
     def _poll(self) -> None:
+        """Alle anstehenden Ereignisse abarbeiten, dann einmal neu rendern."""
         if not self._dialog.winfo_exists():
             return
         try:
-            handler, payload = self._queue.get_nowait()
+            while True:
+                handler, payload = self._queue.get_nowait()
+                if handler is None:
+                    self._busy = False
+                    self._show_error(payload)
+                else:
+                    handler(payload)
         except queue.Empty:
-            self._dialog.after(100, self._poll)
-            return
-        self._busy = False
-        if handler is None:
-            self._show_error(payload)
-            return
-        handler(payload)
+            pass
+        if self._dirty:
+            self._dirty = False
+            self._render_transcript()
+        if self._busy:
+            self._dialog.after(60, self._poll)
 
     def _show_error(self, exc: object) -> None:
         text = str(exc)
@@ -297,7 +337,9 @@ class ChatDialog:
                 api.close()
 
         def done(chat: dict[str, Any]) -> None:
+            self._messages = []
             self._apply_chat(chat)
+            self._render_transcript()
             self._load_chats()
             self.input.focus_set()
 
@@ -320,8 +362,9 @@ class ChatDialog:
         def done(_result: object) -> None:
             self._current = None
             self._pending = []
+            self._messages = []
             self._render_pending()
-            self._set_messages([])
+            self._render_transcript()
             self.title_var.set("")
             self._load_chats()
 
@@ -357,7 +400,8 @@ class ChatDialog:
 
     def _detail_done(self, payload: dict[str, Any]) -> None:
         self._apply_chat(payload.get("chat") or {}, keep_selection=True)
-        self._set_messages(payload.get("messages") or [])
+        self._messages = list(payload.get("messages") or [])
+        self._render_transcript()
 
     def _apply_chat(self, chat: dict[str, Any], *, keep_selection: bool = False) -> None:
         self._current = chat
@@ -384,7 +428,7 @@ class ChatDialog:
             self.caps_label.configure(text="")
             return
         labels = entry.get("capabilities") or []
-        readable = ", ".join({"text": "Text", "vision": "Bilder", "audio": "Audio", "tools": "Werkzeuge"}.get(str(c), str(c)) for c in labels)
+        readable = ", ".join(CAPABILITY_LABELS.get(str(item), str(item)) for item in labels)
         self.caps_label.configure(text=f"Fähigkeiten: {readable}")
         if not persist or self._current is None:
             return
@@ -401,14 +445,21 @@ class ChatDialog:
 
         self._run(work, lambda chat: self._apply_chat(chat, keep_selection=True), busy="Wechsle Modell …")
 
-    def _set_messages(self, messages: list[dict[str, Any]]) -> None:
+    def _render_transcript(self) -> None:
         self.messages.configure(state="normal")
         self.messages.delete("1.0", tk.END)
-        for message in messages:
-            role = str(message.get("role") or "user")
-            name = "Du" if role == "user" else "Modell"
-            tag = "user" if role == "user" else ("error" if message.get("status") == "failed" else "assistant")
-            content = message.get("content") or message.get("error") or ""
+        for message in self._messages:
+            is_user = str(message.get("role") or "user") == "user"
+            name = "Du" if is_user else "Modell"
+            tag = "user" if is_user else ("error" if message.get("status") == "failed" else "assistant")
+            if not is_user and message.get("reasoning") and self.show_thinking.get():
+                self.messages.insert(tk.END, "Denken:\n", "meta")
+                self.messages.insert(tk.END, f"{message['reasoning']}\n", "thinking")
+            content = str(message.get("content") or "")
+            if not is_user and message.get("status") == "streaming" and not content:
+                content = "denkt nach …"
+            if message.get("status") == "failed":
+                content = content or ("⚠️ " + str(message.get("error") or "Antwort fehlgeschlagen."))
             self.messages.insert(tk.END, f"{name}:\n", tag)
             self.messages.insert(tk.END, f"{content}\n\n")
             for attachment in message.get("attachments") or []:
@@ -416,7 +467,7 @@ class ChatDialog:
         self.messages.configure(state="disabled")
         self.messages.see(tk.END)
 
-    # -- Anhänge / Senden ----------------------------------------------------
+    # -- Anhänge -------------------------------------------------------------
     def _attach(self) -> None:
         if self._current is None:
             return
@@ -446,6 +497,7 @@ class ChatDialog:
         names = ", ".join(str(item.get("filename") or "Anhang") for item in self._pending)
         self.pending_label.configure(text=f"Anhänge: {names}")
 
+    # -- Senden (optimistisch + Streaming) -----------------------------------
     def _send(self) -> None:
         if self._current is None or self._busy:
             return
@@ -458,28 +510,93 @@ class ChatDialog:
         model = str(entry.get("id") or "")
         attachments = [str(item.get("id")) for item in self._pending]
 
-        def work() -> dict[str, Any]:
+        # Optimistisch: eigene Nachricht sofort, Antwort als „denkt nach …“.
+        optimistic: dict[str, Any] = {
+            "id": "pending-user", "role": "user", "content": content, "reasoning": "",
+            "status": "complete", "error": "", "created_at": "",
+            "attachments": list(self._pending),
+        }
+        placeholder: dict[str, Any] = {
+            "id": "pending-assistant", "role": "assistant", "content": "", "reasoning": "",
+            "status": "streaming", "error": "", "model": model, "created_at": "",
+            "attachments": [],
+        }
+        self._messages.append(optimistic)
+        self._messages.append(placeholder)
+        self._user_msg = optimistic
+        self._stream = placeholder
+        self.input.delete("1.0", tk.END)
+        self._pending = []
+        self._render_pending()
+        self._render_transcript()
+
+        self._busy = True
+        self.send_button.configure(state="disabled")
+        self.status.configure(text="Modell antwortet …", foreground="#334155")
+        self._dialog.after(60, self._poll)
+
+        def runner() -> None:
             api = self._api()
             try:
-                return api.send_chat_message(
+                for event in api.stream_chat_message(
                     chat_id,
                     content=content,
                     provider=provider,
                     model=model,
                     attachments=attachments,
-                )
+                ):
+                    self._post(self._apply_stream_event, event)
+            except Exception as exc:  # noqa: BLE001 - Meldung statt Absturz
+                self._post(None, exc)
             finally:
                 api.close()
+                self._post(self._finish_stream, None)
 
-        def done(payload: dict[str, Any]) -> None:
-            self.input.delete("1.0", tk.END)
-            self._pending = []
-            self._render_pending()
-            self._apply_chat(payload.get("chat") or {}, keep_selection=True)
-            self._open_chat(chat_id)
-            self._ok("Gesendet.")
+        threading.Thread(target=runner, daemon=True).start()
 
-        self._run(work, done, busy="Modell antwortet …")
+    def _apply_stream_event(self, event: dict[str, Any]) -> None:
+        kind = str(event.get("type") or "")
+        if kind == "user":
+            msg = event.get("message") or {}
+            if self._user_msg is not None:
+                self._user_msg["id"] = str(msg.get("id") or self._user_msg.get("id"))
+                if msg.get("attachments"):
+                    self._user_msg["attachments"] = msg["attachments"]
+        elif kind == "thinking" and self._stream is not None:
+            self._stream["reasoning"] = str(self._stream.get("reasoning") or "") + str(event.get("delta") or "")
+        elif kind == "content" and self._stream is not None:
+            self._stream["content"] = str(self._stream.get("content") or "") + str(event.get("delta") or "")
+        elif kind == "done":
+            self._replace_stream(event.get("message"))
+            chat = event.get("chat") or {}
+            if chat:
+                self._current = chat
+        elif kind == "error":
+            if self._stream is not None:
+                self._stream["status"] = "failed"
+                self._stream["error"] = str(event.get("error") or "")
+            self._replace_stream(event.get("message"))
+            self._show_error(event.get("error") or "Antwort fehlgeschlagen.")
+        self._dirty = True
+
+    def _replace_stream(self, message: Any) -> None:
+        if self._stream is None or not isinstance(message, dict) or not message:
+            return
+        try:
+            index = self._messages.index(self._stream)
+        except ValueError:
+            return
+        self._messages[index] = message
+        self._stream = None
+
+    def _finish_stream(self, _payload: object) -> None:
+        self._busy = False
+        self.send_button.configure(state="normal")
+        self._stream = None
+        self._user_msg = None
+        self._dirty = True
+        self._ok("Fertig.")
+        self._load_chats()
 
     # -- Fenster -------------------------------------------------------------
     def _close(self) -> None:

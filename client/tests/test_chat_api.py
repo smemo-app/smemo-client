@@ -11,7 +11,7 @@ if str(CLIENT_ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 
-from smemo_client.api import SmemoApiClient  # noqa: E402
+from smemo_client.api import SmemoApiClient, SmemoApiError  # noqa: E402
 
 
 class FakeResponse:
@@ -74,3 +74,71 @@ def test_chat_dialog_exposes_methods() -> None:
 
     for name in ("_load_catalog", "_load_chats", "_open_chat", "_send", "_attach", "_new_chat", "_delete_chat", "show"):
         assert hasattr(ChatDialog, name), name
+
+
+class _FakeStreamResponse:
+    def __init__(self, lines: list[str], status_code: int = 200) -> None:
+        self.status_code = status_code
+        self._lines = lines
+
+    def iter_lines(self) -> object:
+        return iter(self._lines)
+
+    def read(self) -> bytes:
+        return b"kaputt"
+
+
+class _FakeStreamContext:
+    def __init__(self, response: _FakeStreamResponse) -> None:
+        self._response = response
+
+    def __enter__(self) -> _FakeStreamResponse:
+        return self._response
+
+    def __exit__(self, *exc_info: object) -> bool:
+        return False
+
+
+class _FakeClient:
+    def __init__(self, lines: list[str], status_code: int = 200) -> None:
+        self._lines = lines
+        self._status = status_code
+        self.calls: list[tuple[str, str, dict[str, object]]] = []
+
+    def stream(self, method: str, path: str, **kwargs: object) -> _FakeStreamContext:
+        self.calls.append((method, path, kwargs))
+        return _FakeStreamContext(_FakeStreamResponse(self._lines, self._status))
+
+    def close(self) -> None:
+        pass
+
+
+def test_stream_chat_message_parses_sse_events() -> None:
+    lines = [
+        'data: {"type": "user", "message": {"id": "m1", "role": "user", "content": "Hi"}}',
+        'data: {"type": "thinking", "delta": "hm"}',
+        'data: {"type": "content", "delta": "Hallo"}',
+        'data: {"type": "done", "chat": {"id": "c1"}, "message": {"id": "m2"}}',
+        "",
+    ]
+    fake = _FakeClient(lines)
+    api = SmemoApiClient("http://smemo.example.org", "gate", session=fake)  # type: ignore[arg-type]
+
+    events = list(api.stream_chat_message("c1", content="Hi", attachments=["a1"]))
+
+    assert [event["type"] for event in events] == ["user", "thinking", "content", "done"]
+    method, path, kwargs = fake.calls[0]
+    assert (method, path) == ("POST", "/api/chats/c1/messages/stream")
+    assert kwargs["json"] == {
+        "content": "Hi",
+        "provider": "",
+        "model": "",
+        "attachments": ["a1"],
+    }
+
+
+def test_stream_chat_message_reports_http_error() -> None:
+    fake = _FakeClient([], status_code=500)
+    api = SmemoApiClient("http://smemo.example.org", "gate", session=fake)  # type: ignore[arg-type]
+    with pytest.raises(SmemoApiError):
+        list(api.stream_chat_message("c1", content="Hi"))

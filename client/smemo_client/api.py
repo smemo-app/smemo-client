@@ -13,11 +13,12 @@ Wurzelzertifikate gewählt (siehe :func:`verify_context`):
 
 from __future__ import annotations
 
+import json
 import os
 import ssl
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
@@ -426,6 +427,55 @@ class SmemoApiClient:
                 .json()
                 .get("attachment", {})
             )
+
+    def stream_chat_message(
+        self,
+        chat_id: str,
+        *,
+        content: str,
+        provider: str = "",
+        model: str = "",
+        attachments: list[str] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Nachricht senden und die Antwort als Ereignisse streamen (SSE).
+
+        Liefert nacheinander ``{"type": "user"|"thinking"|"content"|"done"|"error", ...}``.
+        """
+        payload = {
+            "content": content,
+            "provider": provider,
+            "model": model,
+            "attachments": list(attachments or []),
+        }
+        path = f"/api/chats/{chat_id}/messages/stream"
+        headers = {**self._headers(), "Accept": "text/event-stream"}
+        try:
+            with self._client.stream(
+                "POST",
+                path,
+                json=payload,
+                headers=headers,
+                timeout=httpx.Timeout(None, connect=15.0),
+            ) as response:
+                if response.status_code >= 400:
+                    detail = response.read().decode("utf-8", "replace")[:300]
+                    raise SmemoApiError(f"POST {path} -> {response.status_code}: {detail}")
+                for line in response.iter_lines():
+                    text = line.strip()
+                    if not text.startswith("data:"):
+                        continue
+                    data = text[len("data:") :].strip()
+                    if not data:
+                        continue
+                    try:
+                        yield json.loads(data)
+                    except ValueError:
+                        continue
+        except httpx.HTTPError as exc:
+            raised = SmemoApiError(
+                f"Backend nicht erreichbar ({self.base_url}): {describe_transport_error(exc)}"
+            )
+            raise raised from exc
 
     def upload_file(
         self,
