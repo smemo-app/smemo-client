@@ -16,6 +16,7 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
+import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -32,6 +33,11 @@ CAPABILITY_LABELS = {
     "audio": "Audio",
     "tools": "Werkzeuge",
 }
+
+
+def _fmt_ms(value: Any) -> str:
+    total = max(0, int(value or 0) // 1000)
+    return f"{total // 60}:{total % 60:02d}"
 
 
 class ChatDialog:
@@ -111,12 +117,21 @@ class ChatDialog:
         self.title_entry.pack(side="left", fill="x", expand=True, padx=(8, 0))
         self.title_entry.bind("<FocusOut>", lambda _event: self._rename_chat())
 
+        context_row = ttk.Frame(right)
+        context_row.pack(fill="x", pady=(4, 0))
+        ttk.Label(context_row, text="Kontext").pack(side="left")
+        self.context_label = ttk.Label(context_row, text="kein Kontext", foreground="#64748b")
+        self.context_label.pack(side="left", padx=(8, 0))
+        ttk.Button(context_row, text="Kontext wählen …", command=self._choose_context).pack(side="right")
+        ttk.Button(context_row, text="Kontext löschen", command=self._clear_context).pack(side="right", padx=(0, 6))
+
         self.messages = tk.Text(right, wrap="word", height=18, state="disabled")
         self.messages.pack(fill="both", expand=True, pady=(6, 6))
         self.messages.tag_configure("user", foreground="#1d4ed8")
         self.messages.tag_configure("assistant", foreground="#0f172a")
         self.messages.tag_configure("error", foreground="#b91c1c")
         self.messages.tag_configure("meta", foreground="#64748b")
+        self.messages.tag_configure("source", foreground="#1d4ed8", underline=True)
 
         # Modell + Fähigkeiten
         model_row = ttk.Frame(right)
@@ -409,8 +424,95 @@ class ChatDialog:
         active = {str(key) for key in (chat.get("skills") or [])}
         for key, var in self._skill_vars.items():
             var.set(key in active)
+        context_ids = chat.get("context_session_ids") or []
+        self.context_label.configure(
+            text=(f"{len(context_ids)} Aufnahme(n)" if context_ids else "kein Kontext")
+        )
         if keep_selection:
             self._ok("Aktualisiert.")
+
+    def _choose_context(self) -> None:
+        if self._current is None:
+            return
+
+        def work() -> dict[str, Any]:
+            api = self._api()
+            try:
+                return api.rag_sources()
+            finally:
+                api.close()
+
+        self._run(work, self._context_done, busy="Lade Aufnahmen …")
+
+    def _context_done(self, data: dict[str, Any]) -> None:
+        sources = data.get("sources", [])
+        current = set(self._current.get("context_session_ids") or []) if self._current else set()
+        dialog = tk.Toplevel(self._dialog)
+        dialog.title("Kontext wählen")
+        dialog.geometry("480x440")
+        dialog.transient(self._dialog)
+        body = ttk.Frame(dialog, padding=10)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Aufnahmen als Kontext (Volltext/RAG):").pack(anchor="w")
+        list_frame = ttk.Frame(body)
+        list_frame.pack(fill="both", expand=True, pady=(6, 0))
+        canvas = tk.Canvas(list_frame, highlightthickness=0)
+        scroll = ttk.Scrollbar(list_frame, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        vars_map: dict[str, tk.BooleanVar] = {}
+        for source in sources:
+            var = tk.BooleanVar(value=str(source["id"]) in current)
+            vars_map[str(source["id"])] = var
+            label = str(source.get("title") or source["id"]) + (
+                "" if source.get("indexed") else " (nicht indexiert)"
+            )
+            ttk.Checkbutton(inner, text=label, variable=var).pack(anchor="w")
+        inner.update_idletasks()
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def apply() -> None:
+            ids = [sid for sid, var in vars_map.items() if var.get()]
+            dialog.destroy()
+            self._set_context(ids)
+
+        footer = ttk.Frame(body)
+        footer.pack(fill="x", pady=(8, 0))
+        ttk.Button(footer, text="Übernehmen", command=apply).pack(side="right")
+        ttk.Button(footer, text="Abbrechen", command=dialog.destroy).pack(side="right", padx=(0, 6))
+
+    def _set_context(self, ids: list[str]) -> None:
+        if self._current is None:
+            return
+        chat_id = str(self._current["id"])
+
+        def work() -> dict[str, Any]:
+            api = self._api()
+            try:
+                return api.update_chat(chat_id, context_session_ids=ids)
+            finally:
+                api.close()
+
+        self._run(work, lambda chat: self._apply_chat(chat, keep_selection=True), busy="Speichere Kontext …")
+
+    def _clear_context(self) -> None:
+        if self._current is None:
+            return
+        if not (self._current.get("context_session_ids") or []):
+            return
+        if not messagebox.askyesno(
+            "Kontext löschen", "Kontext dieses Chats entfernen? (Nachrichten bleiben erhalten)"
+        ):
+            return
+        self._set_context([])
+
+    def _open_source(self, session_id: Any) -> None:
+        if not session_id:
+            return
+        webbrowser.open(f"{self.config.url}/sessions/{session_id}")
 
     def _model_changed(self, *, persist: bool = True) -> None:
         entry = self._model_by_label.get(self.model_var.get())
@@ -451,6 +553,17 @@ class ChatDialog:
             self.messages.insert(tk.END, f"{content}\n\n")
             for attachment in message.get("attachments") or []:
                 self.messages.insert(tk.END, f"  📎 {attachment.get('filename')}\n", "meta")
+            for source in message.get("sources") or []:
+                sid = str(source.get("session_id") or "")
+                tag_name = f"src_{sid}_{source.get('start_ms')}"
+                text = (
+                    f"  ↳ {source.get('title') or 'Aufnahme'} – "
+                    f"{_fmt_ms(source.get('start_ms'))}\n"
+                )
+                self.messages.insert(tk.END, text, ("source", tag_name))
+                self.messages.tag_bind(
+                    tag_name, "<Button-1>", lambda _event, s=sid: self._open_source(s)
+                )
         self.messages.configure(state="disabled")
         self.messages.see(tk.END)
 
@@ -552,7 +665,10 @@ class ChatDialog:
         elif kind == "content" and self._stream is not None:
             self._stream["content"] = str(self._stream.get("content") or "") + str(event.get("delta") or "")
         elif kind == "done":
-            self._replace_stream(event.get("message"))
+            message = event.get("message")
+            if isinstance(message, dict) and event.get("sources"):
+                message = {**message, "sources": event["sources"]}
+            self._replace_stream(message)
             chat = event.get("chat") or {}
             if chat:
                 self._current = chat

@@ -57,7 +57,15 @@ def test_chat_crud_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[3] == (
         "POST",
         "/api/chats",
-        {"json": {"title": "", "provider": "local", "model": "llama3.2:3b", "skills": ["concise"]}},
+        {
+            "json": {
+                "title": "",
+                "provider": "local",
+                "model": "llama3.2:3b",
+                "skills": ["concise"],
+                "context_session_ids": [],
+            }
+        },
     )
     assert calls[4] == ("PATCH", "/api/chats/c1", {"json": {"title": "Neu", "skills": ["review"]}})
     assert calls[6] == (
@@ -142,3 +150,24 @@ def test_stream_chat_message_reports_http_error() -> None:
     api = SmemoApiClient("http://smemo.example.org", "gate", session=fake)  # type: ignore[arg-type]
     with pytest.raises(SmemoApiError):
         list(api.stream_chat_message("c1", content="Hi"))
+
+
+def test_chat_context_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = SmemoApiClient("http://smemo.example.org", "gate")
+    calls: list[tuple[str, str, dict[str, object]]] = []
+
+    def request(method: str, path: str, **kwargs: object) -> FakeResponse:
+        calls.append((method, path, kwargs))
+        if path == "/api/rag/sources":
+            return FakeResponse({"retrieval": False, "mode": "auto", "sources": [{"id": "s1"}]})
+        return FakeResponse({"chat": {"id": "c1"}})
+
+    monkeypatch.setattr(api, "_request", request)
+
+    assert api.rag_sources()["sources"][0]["id"] == "s1"
+    api.create_chat(context_session_ids=["s1"])
+    api.update_chat("c1", context_session_ids=["s1"])
+
+    assert calls[0] == ("GET", "/api/rag/sources", {})
+    assert calls[1][0] == "POST" and calls[1][2]["json"]["context_session_ids"] == ["s1"]
+    assert calls[2][0] == "PATCH" and calls[2][2]["json"]["context_session_ids"] == ["s1"]

@@ -360,6 +360,10 @@ class SmemoApiClient:
         """Umschaltbare Chat-Skills (eingebaut + benutzerdefiniert)."""
         return self._request("GET", "/api/chat/skills").json().get("skills", [])
 
+    def rag_sources(self) -> dict[str, Any]:
+        """Aufnahmen für die Kontextauswahl im Chat (id, Titel, indexiert?)."""
+        return self._request("GET", "/api/rag/sources").json()
+
     def list_chats(self, search: str = "") -> list[dict[str, Any]]:
         params = {"search": search} if search.strip() else None
         return self._request("GET", "/api/chats", params=params).json().get("chats", [])
@@ -371,12 +375,14 @@ class SmemoApiClient:
         provider: str = "",
         model: str = "",
         skills: list[str] | None = None,
+        context_session_ids: list[str] | None = None,
     ) -> dict[str, Any]:
         payload = {
             "title": title,
             "provider": provider,
             "model": model,
             "skills": list(skills or []),
+            "context_session_ids": list(context_session_ids or []),
         }
         return self._request("POST", "/api/chats", json=payload).json().get("chat", {})
 
