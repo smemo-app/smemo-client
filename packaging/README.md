@@ -72,8 +72,8 @@ git push origin v0.6.0
 Ein Vorab-Release für den Branch `dev` bekommt einen Tag mit `-dev`:
 
 ```bash
-git tag v0.6.0-dev.1
-git push origin v0.6.0-dev.1
+git tag v0.6.0-dev.2
+git push origin v0.6.0-dev.2
 ```
 
 Der Workflow hängt die Pakete an ein **Pre-Release**; es erscheint nicht als
