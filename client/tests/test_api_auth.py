@@ -182,3 +182,37 @@ def test_login_unauthorized_keeps_generic_message() -> None:
     message = SmemoApiClient._error_detail(response, "POST", "/api/auth/login")
     assert "Anmeldung fehlgeschlagen" in message
     assert "Sitzung abgelaufen" not in message
+
+
+class _FakePostClient:
+    """Ersetzt ``httpx.Client`` in ``_post_session`` (liefert eine Antwort)."""
+
+    def __init__(self, response: FakeHttpResponse) -> None:
+        self.response = response
+
+    def __enter__(self) -> "_FakePostClient":
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+    def post(self, *_args: object, **_kwargs: object) -> FakeHttpResponse:
+        return self.response
+
+
+def test_login_webauthn_required_explains_hardware_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Passwort korrekt, aber Hardware-Schlüssel nötig: klare Meldung statt „Cookie fehlt“."""
+    import smemo_client.api as api_module
+
+    response = FakeHttpResponse(200, {"ok": False, "next": "webauthn"})
+    response.cookies = {}  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        api_module.httpx, "Client", lambda **_kwargs: _FakePostClient(response)
+    )
+
+    api = SmemoApiClient("http://smemo.example.org")
+    with pytest.raises(SmemoApiError) as excinfo:
+        api.login("admin", "geheim")
+    assert "Hardware-Schlüssel" in str(excinfo.value)

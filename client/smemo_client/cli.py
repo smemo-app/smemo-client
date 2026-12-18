@@ -416,13 +416,17 @@ def _handle_login(args: argparse.Namespace) -> int:
         try:
             body = api.login(str(args.username), password, totp=args.totp)
         except SmemoApiError as exc:
-            # 2FA aktiv, Code noch nicht angegeben: einmal nachfragen.
-            if (
-                args.totp is None
-                and "2FA-Code erforderlich" in str(exc)
-                and sys.stdin.isatty()
-            ):
-                code = input("2FA-Code (6 Stellen): ").strip()
+            # Zweiter Faktor fehlt: entweder 2FA-Code oder Hardware-Schlüssel.
+            # Bei aktivem 2FA kann der Code nachgereicht werden – so bleibt der
+            # native Client nutzbar, auch wenn ein Passkey registriert ist.
+            second_factor = (
+                "2FA-Code erforderlich" in str(exc)
+                or "Hardware-Schlüssel" in str(exc)
+            )
+            if args.totp is None and second_factor and sys.stdin.isatty():
+                code = input("2FA-Code (6 Stellen, falls aktiviert – sonst leer): ").strip()
+                if not code:
+                    raise
                 body = api.login(str(args.username), password, totp=code)
             else:
                 raise

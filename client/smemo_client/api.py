@@ -242,10 +242,21 @@ class SmemoApiClient:
             raise raised from exc
         if response.status_code >= 400:
             raise SmemoApiError(self._error_detail(response, "POST", path))
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
         session_token = response.cookies.get(SESSION_COOKIE) or ""
         if not session_token:
+            # Neu (Hardware-Schlüssel): Passwort korrekt, aber der zweite Faktor
+            # (WebAuthn/Passkey) fehlt – im Browser abschließen oder TOTP nutzen.
+            if str((body or {}).get("next") or "") == "webauthn":
+                raise SmemoApiError(
+                    "Dieses Konto verlangt einen Hardware-Schlüssel (WebAuthn). "
+                    "Bitte im Browser anmelden – oder, falls 2FA aktiv ist, den "
+                    "2FA-Code mit angeben (--totp)."
+                )
             raise SmemoApiError("Anmeldung lieferte keine Sitzung (Cookie fehlt).")
-        body = response.json()
         self.session_token = session_token
         self.user = dict(body.get("user") or {})
         return body
@@ -255,10 +266,14 @@ class SmemoApiClient:
     ) -> dict[str, Any]:
         """Anmeldung mit Benutzerkonto; die Sitzung wird als Bearer-Token genutzt.
 
-        ``totp`` ist der 6-stellige Code der Authenticator-App – nur nötig,
-        wenn für das Konto 2FA aktiviert ist. Fehlt der Code, antwortet das
-        Backend mit „2FA-Code erforderlich.“ (das Einrichtungsfenster blendet
-        das Feld dann ein).
+        ``totp`` ist der 6-stellige Code der Authenticator-App – nötig, wenn für
+        das Konto 2FA aktiviert ist. Fehlt der Code, antwortet das Backend mit
+        „2FA-Code erforderlich.“ (das Einrichtungsfenster blendet das Feld ein).
+
+        Hat das Konto einen **Hardware-Schlüssel (WebAuthn)** registriert, kann
+        der native Client ihn nicht verwenden. In dem Fall gelingt der Login nur
+        mit **TOTP-Code** (falls 2FA zusätzlich aktiv ist); sonst führt der Weg
+        über das Web-UI (Passkey). Genau das meldet der Fehlertext.
         """
         payload = {"username": username, "password": password}
         code = (totp or "").strip()
