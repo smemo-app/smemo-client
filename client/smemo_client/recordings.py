@@ -1,8 +1,10 @@
-"""Aufnahmen-Fenster des Clients (Tkinter): Tags & Favoriten verwalten.
+"""Aufnahmen-Fenster des Clients (Tkinter): Ordner, Tags & Favoriten verwalten.
 
-Zeigt die eigenen Aufnahmen mit Stern (Favorit) und farbigen Tag-Chips, bietet
-Filter (nur Favoriten, Tag) sowie einen Tag-Editor. Netzwerk im Hintergrund-
-Thread (Muster ``_run``/``_poll``); Tk nur im Hauptthread.
+Zeigt die eigenen Aufnahmen mit Stern (Favorit) und **neutralen** Tag-Chips,
+bietet einen Ordnerbaum (anlegen – auch verschachtelt –, umbenennen, löschen und
+Aufnahmen verschieben), Filter (nur Favoriten, Tag, Ordner) sowie einen
+Tag-Editor ohne Farbe. Netzwerk im Hintergrund-Thread (Muster ``_run``/``_poll``);
+Tk nur im Hauptthread.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import tkinter as tk
 import webbrowser
 from collections.abc import Callable
 from pathlib import Path
-from tkinter import colorchooser, messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 from typing import Any
 
 from .api import SmemoApiClient
@@ -21,11 +23,12 @@ from .settings import RecorderConfig
 
 ApiFactory = Callable[..., SmemoApiClient]
 
-TAG_COLORS = ["#5b9dff", "#7ee0b8", "#f2c14e", "#f2777a", "#b18cff", "#4dd4c4"]
+#: Eintrag im Verschieben-Feld für „in die Wurzel (kein Ordner)“.
+ROOT_TARGET = "— Wurzel (kein Ordner) —"
 
 
 class RecordingsDialog:
-    """Aufnahmen mit Tags/Favoriten verwalten."""
+    """Aufnahmen mit Ordnern, Tags und Favoriten verwalten."""
 
     def __init__(
         self,
@@ -42,8 +45,13 @@ class RecordingsDialog:
         self._queue: queue.Queue[tuple[Callable[[Any], None] | None, Any]] = queue.Queue()
         self._sessions: list[dict[str, Any]] = []
         self._tags: list[dict[str, Any]] = []
+        self._folders: list[dict[str, Any]] = []
         self._fav_only = False
         self._active_tag = ""
+        #: Ordnerfilter: ``""`` = alle, ``"root"`` = Wurzel, sonst Ordner-ID.
+        self._folder_filter = ""
+        self._checked: dict[str, tk.BooleanVar] = {}
+        self._move_by_label: dict[str, str] = {}
         self._build(root)
         self._reload()
 
@@ -52,8 +60,8 @@ class RecordingsDialog:
         dialog = tk.Toplevel(root)
         self._dialog = dialog
         dialog.title("Smemo – Aufnahmen")
-        dialog.geometry("820x560")
-        dialog.minsize(680, 460)
+        dialog.geometry("960x600")
+        dialog.minsize(760, 480)
         if root.winfo_viewable():
             try:
                 dialog.transient(root)
@@ -64,21 +72,49 @@ class RecordingsDialog:
         body.pack(fill="both", expand=True)
         ttk.Label(body, text="Aufnahmen", font=("Segoe UI Semibold", 14)).pack(anchor="w")
 
-        filters = ttk.Frame(body)
-        filters.pack(fill="x", pady=(6, 6))
+        panes = ttk.PanedWindow(body, orient="horizontal")
+        panes.pack(fill="both", expand=True, pady=(6, 6))
+
+        # Linke Spalte: Ordnerbaum
+        left = ttk.Frame(panes, padding=(0, 0, 8, 0))
+        panes.add(left, weight=1)
+        ttk.Label(left, text="Ordner", font=("Segoe UI Semibold", 11)).pack(anchor="w")
+        self._folder_tree = ttk.Treeview(left, show="tree", height=16)
+        self._folder_tree.pack(fill="both", expand=True, pady=(4, 6))
+        self._folder_tree.bind("<<TreeviewSelect>>", lambda _event: self._on_folder_select())
+        folder_buttons = ttk.Frame(left)
+        folder_buttons.pack(fill="x")
+        ttk.Button(folder_buttons, text="Neu", width=6, command=self._new_folder).pack(side="left")
+        ttk.Button(
+            folder_buttons, text="Unterordner", command=self._new_subfolder
+        ).pack(side="left", padx=(4, 0))
+        folder_buttons2 = ttk.Frame(left)
+        folder_buttons2.pack(fill="x", pady=(4, 0))
+        ttk.Button(
+            folder_buttons2, text="Umbenennen", command=self._rename_folder
+        ).pack(side="left")
+        ttk.Button(folder_buttons2, text="Löschen", command=self._delete_folder).pack(
+            side="left", padx=(4, 0)
+        )
+
+        # Rechte Spalte: Filter + Aufnahmenliste
+        right = ttk.Frame(panes, padding=(8, 0, 0, 0))
+        panes.add(right, weight=3)
+
+        filters = ttk.Frame(right)
+        filters.pack(fill="x", pady=(0, 6))
         self._fav_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             filters, text="Nur Favoriten", variable=self._fav_var, command=self._apply_filters
         ).pack(side="left")
         ttk.Label(filters, text="Tag").pack(side="left", padx=(12, 4))
         self._tag_var = tk.StringVar(value="")
-        self._tag_combo = ttk.Combobox(filters, textvariable=self._tag_var, state="readonly", width=18)
+        self._tag_combo = ttk.Combobox(filters, textvariable=self._tag_var, state="readonly", width=16)
         self._tag_combo.pack(side="left")
         self._tag_combo.bind("<<ComboboxSelected>>", lambda _event: self._apply_filters())
         ttk.Button(filters, text="Aktualisieren", command=self._reload).pack(side="right")
 
-        # Scrollbarer Bereich mit farbigen Chips
-        container = ttk.Frame(body)
+        container = ttk.Frame(right)
         container.pack(fill="both", expand=True)
         self._canvas = tk.Canvas(container, highlightthickness=0)
         scroll = ttk.Scrollbar(container, orient="vertical", command=self._canvas.yview)
@@ -91,8 +127,18 @@ class RecordingsDialog:
             "<Configure>", lambda _event: self._canvas.configure(scrollregion=self._canvas.bbox("all"))
         )
 
+        move_row = ttk.Frame(right)
+        move_row.pack(fill="x", pady=(8, 0))
+        ttk.Label(move_row, text="Angekreuzte verschieben nach").pack(side="left")
+        self._move_var = tk.StringVar(value=ROOT_TARGET)
+        self._move_combo = ttk.Combobox(
+            move_row, textvariable=self._move_var, state="readonly", width=26
+        )
+        self._move_combo.pack(side="left", padx=(8, 6))
+        ttk.Button(move_row, text="Verschieben", command=self._move_checked).pack(side="left")
+
         footer = ttk.Frame(body)
-        footer.pack(fill="x", pady=(8, 0))
+        footer.pack(fill="x")
         self.status = ttk.Label(footer, text="", foreground="#64748b")
         self.status.pack(side="left")
         ttk.Button(footer, text="Schließen", command=self._close).pack(side="right")
@@ -104,7 +150,6 @@ class RecordingsDialog:
         make = self.api_factory or SmemoApiClient
         return make(
             self.config.url,
-            self.config.token,
             session_token=self.config.session_token,
             timeout=30.0,
             ca_bundle=self.config.ca_bundle,
@@ -143,21 +188,28 @@ class RecordingsDialog:
 
     # -- Daten ---------------------------------------------------------------
     def _reload(self) -> None:
-        def work() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        folder = self._folder_filter or None
+
+        def work() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
             api = self._api()
             try:
-                return api.list_sessions(), api.list_tags()
+                return api.list_sessions(folder=folder), api.list_tags(), api.list_folders()
             finally:
                 api.close()
 
         self._run(work, self._reload_done, busy="Lade Aufnahmen …")
 
-    def _reload_done(self, result: tuple[list[dict[str, Any]], list[dict[str, Any]]]) -> None:
-        self._sessions, self._tags = result
+    def _reload_done(
+        self,
+        result: tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]],
+    ) -> None:
+        self._sessions, self._tags, self._folders = result
         labels = ["alle"] + [str(tag.get("label") or "") for tag in self._tags]
         self._tag_combo.configure(values=labels)
         if self._tag_var.get() not in labels:
             self._tag_var.set("alle")
+        self._render_folders()
+        self._render_move_targets()
         self._render()
         self.status.configure(text=f"{len(self._sessions)} Aufnahme(n).", foreground="#15803d")
 
@@ -167,6 +219,168 @@ class RecordingsDialog:
         self._active_tag = "" if active in ("", "alle") else active
         self._render()
 
+    # -- Ordnerbaum ----------------------------------------------------------
+    def _render_folders(self) -> None:
+        tree = self._folder_tree
+        tree.delete(*tree.get_children())
+        tree.insert("", "end", iid="all", text="Alle Aufnahmen")
+        tree.insert("", "end", iid="root", text="Wurzel (ohne Ordner)")
+        by_parent: dict[str, list[dict[str, Any]]] = {}
+        for folder in self._folders:
+            key = str(folder.get("parent_id") or "root")
+            by_parent.setdefault(key, []).append(folder)
+
+        def add(parent_iid: str, key: str) -> None:
+            for folder in sorted(
+                by_parent.get(key, []), key=lambda item: str(item.get("name") or "").lower()
+            ):
+                iid = str(folder["id"])
+                tree.insert(
+                    parent_iid, "end", iid=iid, text=str(folder.get("name") or "(ohne Namen)")
+                )
+                add(iid, iid)
+
+        add("root", "root")
+        target = self._folder_filter or "all"
+        if tree.exists(target):
+            tree.selection_set(target)
+            tree.see(target)
+
+    def _selected_folder_id(self) -> str:
+        """Gewählte echte Ordner-ID – leer bei „Alle“/„Wurzel“/keiner Auswahl."""
+        selection = self._folder_tree.selection()
+        if not selection:
+            return ""
+        iid = selection[0]
+        return "" if iid in ("", "all", "root") else str(iid)
+
+    def _on_folder_select(self) -> None:
+        selection = self._folder_tree.selection()
+        if not selection:
+            return
+        iid = selection[0]
+        new_filter = "" if iid == "all" else str(iid)
+        if new_filter == self._folder_filter:
+            return
+        self._folder_filter = new_filter
+        self._reload()
+
+    def _render_move_targets(self) -> None:
+        labels = [ROOT_TARGET]
+        self._move_by_label = {}
+        for folder in sorted(
+            self._folders, key=lambda item: str(item.get("name") or "").lower()
+        ):
+            label = str(folder.get("name") or "(ohne Namen)")
+            labels.append(label)
+            self._move_by_label[label] = str(folder["id"])
+        self._move_combo.configure(values=labels)
+        if self._move_var.get() not in labels:
+            self._move_var.set(ROOT_TARGET)
+
+    def _new_folder(self) -> None:
+        self._create_folder(parent_id=None)
+
+    def _new_subfolder(self) -> None:
+        parent_id = self._selected_folder_id()
+        if not parent_id:
+            self.status.configure(
+                text="Bitte zuerst einen Ordner auswählen (Unterordner).", foreground="#b91c1c"
+            )
+            return
+        self._create_folder(parent_id=parent_id)
+
+    def _create_folder(self, *, parent_id: str | None) -> None:
+        name = simpledialog.askstring(
+            "Neuer Ordner", "Name des Ordners:", parent=self._dialog
+        )
+        if not name or not name.strip():
+            return
+
+        def work() -> dict[str, Any]:
+            api = self._api()
+            try:
+                return api.create_folder(name.strip(), parent_id)
+            finally:
+                api.close()
+
+        self._run(work, lambda _result: self._reload(), busy="Erstelle Ordner …")
+
+    def _rename_folder(self) -> None:
+        folder_id = self._selected_folder_id()
+        if not folder_id:
+            self.status.configure(
+                text="Bitte einen Ordner zum Umbenennen auswählen.", foreground="#b91c1c"
+            )
+            return
+        current = next(
+            (folder for folder in self._folders if str(folder["id"]) == folder_id), {}
+        )
+        name = simpledialog.askstring(
+            "Ordner umbenennen",
+            "Neuer Name:",
+            initialvalue=str(current.get("name") or ""),
+            parent=self._dialog,
+        )
+        if not name or not name.strip():
+            return
+
+        def work() -> dict[str, Any]:
+            api = self._api()
+            try:
+                return api.update_folder(folder_id, name=name.strip())
+            finally:
+                api.close()
+
+        self._run(work, lambda _result: self._reload(), busy="Benenne Ordner um …")
+
+    def _delete_folder(self) -> None:
+        folder_id = self._selected_folder_id()
+        if not folder_id:
+            self.status.configure(
+                text="Bitte einen Ordner zum Löschen auswählen.", foreground="#b91c1c"
+            )
+            return
+        if not messagebox.askyesno(
+            "Ordner löschen",
+            "Ordner löschen? Unterordner und Aufnahmen wandern in den Elternordner.",
+        ):
+            return
+
+        def work() -> None:
+            api = self._api()
+            try:
+                api.delete_folder(folder_id)
+            finally:
+                api.close()
+
+        def done(_result: object) -> None:
+            if self._folder_filter == folder_id:
+                self._folder_filter = ""
+            self._reload()
+
+        self._run(work, done, busy="Lösche Ordner …")
+
+    def _move_checked(self) -> None:
+        ids = [session_id for session_id, var in self._checked.items() if var.get()]
+        if not ids:
+            self.status.configure(
+                text="Bitte mindestens eine Aufnahme ankreuzen.", foreground="#b91c1c"
+            )
+            return
+        target = self._move_var.get()
+        folder_id = None if target in ("", ROOT_TARGET) else self._move_by_label.get(target)
+
+        def work() -> dict[str, Any]:
+            api = self._api()
+            try:
+                return api.move_sessions(ids, folder_id)
+            finally:
+                api.close()
+
+        self._run(work, lambda _result: self._reload(), busy="Verschiebe Aufnahmen …")
+
+    # -- Liste ---------------------------------------------------------------
     def _render(self) -> None:
         for child in self._list.winfo_children():
             child.destroy()
@@ -176,6 +390,8 @@ class RecordingsDialog:
                 s for s in rows
                 if any(str(t.get("label")) == self._active_tag for t in (s.get("tags") or []))
             ]
+        keep = {str(session["id"]) for session in rows}
+        self._checked = {sid: var for sid, var in self._checked.items() if sid in keep}
         if not rows:
             ttk.Label(self._list, text="Keine Aufnahmen für diesen Filter.").pack(anchor="w", pady=6)
             return
@@ -185,6 +401,12 @@ class RecordingsDialog:
     def _render_row(self, session: dict[str, Any]) -> None:
         row = ttk.Frame(self._list)
         row.pack(fill="x", pady=2)
+        session_id = str(session["id"])
+        check = self._checked.get(session_id)
+        if check is None:
+            check = tk.BooleanVar(value=False)
+            self._checked[session_id] = check
+        ttk.Checkbutton(row, variable=check).pack(side="left")
         star = "★" if session.get("favorite") else "☆"
         ttk.Button(
             row, text=star, width=3,
@@ -197,7 +419,7 @@ class RecordingsDialog:
         chips.pack(anchor="w")
         for tag in session.get("tags") or []:
             tk.Label(
-                chips, text=str(tag.get("label") or ""), background=str(tag.get("color") or "#5b9dff"),
+                chips, text=str(tag.get("label") or ""), background="#e2e8f0",
                 foreground="#0b1220", padx=6,
             ).pack(side="left", padx=(0, 4))
         ttk.Button(row, text="Tags …", command=lambda s=session: self._edit_tags(s)).pack(side="right")
@@ -240,7 +462,7 @@ class RecordingsDialog:
         self._run(work, lambda _r: self._reload(), busy="Lösche …")
 
     def _edit_tags(self, session: dict[str, Any]) -> None:
-        current = {str(t.get("label")): str(t.get("color") or "#5b9dff") for t in session.get("tags") or []}
+        current = {str(t.get("label")) for t in session.get("tags") or []}
         known = [str(t.get("label") or "") for t in self._tags]
         for label in current:
             if label not in known:
@@ -262,16 +484,6 @@ class RecordingsDialog:
         add_row.pack(fill="x", pady=(8, 0))
         entry = ttk.Entry(add_row)
         entry.pack(side="left", fill="x", expand=True)
-        color = {"value": TAG_COLORS[0]}
-
-        def pick_color() -> None:
-            chosen = colorchooser.askcolor(color=color["value"], parent=dialog)
-            if chosen and chosen[1]:
-                color["value"] = chosen[1]
-                color_btn.configure(background=chosen[1])
-
-        color_btn = tk.Button(add_row, text="Farbe", command=pick_color, width=6)
-        color_btn.pack(side="left", padx=(6, 0))
 
         def add() -> None:
             label = entry.get().strip()
@@ -288,10 +500,7 @@ class RecordingsDialog:
         ttk.Button(add_row, text="+", width=3, command=add).pack(side="left", padx=(6, 0))
 
         def save() -> None:
-            tags = [
-                {"label": label, "color": current.get(label, color["value"])}
-                for label, var in vars_map.items() if var.get()
-            ]
+            tags = [{"label": label} for label, var in vars_map.items() if var.get()]
             dialog.destroy()
             self._save_tags(session, tags)
 

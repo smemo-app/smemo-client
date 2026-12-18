@@ -55,13 +55,13 @@ Ergebnis: `~/.local/share/SmemoRecorder/venv`, Start-Eintrag
 Der Client fragt einmalig:
 
 1. **Server-Adresse** – z. B. `http://192.168.1.20:8080` oder `https://smemo.example.org`
-2. **Zugangs-Token** – **Pflichtfeld**; steht auf dem Server in der `.env`
-   (`SMEMO_API_TOKEN`, Anzeige z. B. mit `scripts/show-token.ps1`)
-3. optional **Benutzername + Passwort**, wenn Aufnahmen einem Benutzerkonto
-   zugeordnet werden sollen (`SMEMO_MULTI_USER=true`). Das Passwort wird **nicht**
+2. **Benutzerkonto** – Benutzername + Passwort. Das Passwort wird **nicht**
    gespeichert, nur die Anmelde-Sitzung; läuft sie ab, meldet sich das Programm neu an.
+   Ein gemeinsamer Zugangs-/API-Token existiert nicht mehr.
+3. optional **2FA-Code**, wenn für das Konto eine Zwei-Faktor-Authentifizierung
+   aktiviert ist (der Code wird ebenfalls nicht gespeichert).
 
-„Verbindung testen“ prüft Erreichbarkeit und Zugang, bevor gespeichert wird.
+„Verbindung testen“ prüft Erreichbarkeit und Anmeldung, bevor gespeichert wird.
 
 Ablage: `%APPDATA%\Smemo\recorder.json`, Aufnahmen unter `%APPDATA%\Smemo\recordings`
 (Linux/macOS: `~/.config/smemo` bzw. `~/Library/Application Support/Smemo`).
@@ -185,5 +185,5 @@ dagegen der bequemere Weg für Kunden-Rechner ohne Python.
 ## Aufnahme im Launcher (Debuggen)
 
 Der Weg über den Projekt-Launcher bleibt unverändert: Launcher →
-**„Aufnahme-Fenster“** startet denselben Client mit `SMEMO_API`/`SMEMO_TOKEN` aus
+**„Aufnahme-Fenster“** startet denselben Client mit `SMEMO_API`/`SMEMO_USER` aus
 der `.env`. Diese Umgebungswerte haben Vorrang vor `recorder.json`.

@@ -132,11 +132,11 @@ landet ebenfalls in `recorder.json` (`ca_bundle`).
 ```powershell
 # Windows
 & "$env:LOCALAPPDATA\SmemoRecorder\.venv\Scripts\smemo-client.exe" health `
-    --api https://smemo.local:8443 --token <ZUGANGS-TOKEN>
+    --api https://smemo.local:8443
 ```
 ```bash
 # Linux
-smemo-client health --api https://smemo.local:8443 --token <ZUGANGS-TOKEN>
+smemo-client health --api https://smemo.local:8443
 ```
 
 Erwartet: JSON mit `"status": "ok"`. Optional `--ca-bundle <pfad>` für einen

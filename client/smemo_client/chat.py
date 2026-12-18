@@ -182,7 +182,6 @@ class ChatDialog:
         make = self.api_factory or SmemoApiClient
         return make(
             self.config.url,
-            self.config.token,
             session_token=self.config.session_token,
             timeout=120.0,
             ca_bundle=self.config.ca_bundle,

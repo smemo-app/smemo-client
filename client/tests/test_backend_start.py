@@ -127,10 +127,9 @@ def test_failure_hint_explains_daemon() -> None:
     )
 
 
-def test_failure_hint_explains_missing_token() -> None:
-    assert "SMEMO_API_TOKEN" in backend_failure_hint(
-        "Set SMEMO_API_TOKEN in the .env file (pre-secret)"
-    )
+def test_failure_hint_ignores_removed_token_message() -> None:
+    """Der gemeinsame Zugangs-Token ist weg – dazu gibt es keinen Hinweis mehr."""
+    assert backend_failure_hint("Set SMEMO_API_TOKEN in the .env file (pre-secret)") == ""
 
 
 def test_failure_hint_is_empty_when_unknown() -> None:

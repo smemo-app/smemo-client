@@ -1,4 +1,4 @@
-"""API-Client: Registrierung, Login, 2FA, Passwort und Anmeldeverlauf."""
+"""API-Client: Login, 2FA, Passwort, Anmeldeverlauf und Fehlermeldungen."""
 
 from __future__ import annotations
 
@@ -22,8 +22,40 @@ class FakeResponse:
         return self.payload
 
 
-def test_login_and_register_payloads() -> None:
-    api = SmemoApiClient("http://smemo.example.org", "gate")
+class FakeHttpResponse:
+    """Antwort eines (vorgetäuschten) httpx-Clients mit Status/Kopfzeilen."""
+
+    def __init__(
+        self,
+        status_code: int,
+        payload: object | None = None,
+        headers: dict[str, str] | None = None,
+        text: str = "",
+    ) -> None:
+        self.status_code = status_code
+        self._payload = payload
+        self.headers = headers or {}
+        self.text = text
+
+    def json(self) -> object:
+        if self._payload is None:
+            raise ValueError("kein JSON")
+        return self._payload
+
+
+class FakeHttpClient:
+    def __init__(self, response: FakeHttpResponse) -> None:
+        self.response = response
+
+    def request(self, _method: str, _path: str, **_kwargs: object) -> FakeHttpResponse:
+        return self.response
+
+    def close(self) -> None:
+        pass
+
+
+def test_login_payloads() -> None:
+    api = SmemoApiClient("http://smemo.example.org")
     calls: list[tuple[str, dict[str, object]]] = []
 
     def post(path: str, payload: dict[str, object]) -> dict[str, object]:
@@ -34,7 +66,6 @@ def test_login_and_register_payloads() -> None:
     api._post_session = post  # type: ignore[method-assign]
     api.login("anna", "geheim")
     api.login("anna", "geheim", "123456")
-    api.register("bob", "passwort123")
 
     assert calls == [
         ("/api/auth/login", {"username": "anna", "password": "geheim"}),
@@ -42,12 +73,13 @@ def test_login_and_register_payloads() -> None:
             "/api/auth/login",
             {"username": "anna", "password": "geheim", "totp": "123456"},
         ),
-        ("/api/auth/register", {"username": "bob", "password": "passwort123"}),
     ]
+    assert not hasattr(api, "token")
+    assert not hasattr(api, "register")
 
 
 def test_account_endpoints_and_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = SmemoApiClient("http://smemo.example.org", "gate", session_token="sid")
+    api = SmemoApiClient("http://smemo.example.org", session_token="sid")
     calls: list[tuple[str, str, dict[str, object]]] = []
 
     def request(method: str, path: str, **kwargs: object) -> FakeResponse:
@@ -97,7 +129,7 @@ def test_account_endpoints_and_parameters(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_logout_clears_session_even_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = SmemoApiClient("http://smemo.example.org", "gate", session_token="sid")
+    api = SmemoApiClient("http://smemo.example.org", session_token="sid")
 
     def boom(*_args: object, **_kwargs: object) -> FakeResponse:
         raise SmemoApiError("POST /api/auth/logout -> 500: Serverfehler")
@@ -108,3 +140,45 @@ def test_logout_clears_session_even_on_error(monkeypatch: pytest.MonkeyPatch) ->
         api.logout()
     assert api.session_token == ""
     assert api.user == {}
+
+
+def test_headers_send_bearer_without_shared_token() -> None:
+    api = SmemoApiClient("http://smemo.example.org", session_token="sid")
+    assert api._headers() == {"Authorization": "Bearer sid"}
+    api.session_token = ""
+    assert api._headers() == {}
+
+
+def test_rate_limit_reports_retry_after() -> None:
+    response = FakeHttpResponse(
+        429,
+        {"detail": "Zu viele Fehlversuche – bitte einen Moment warten."},
+        headers={"Retry-After": "42"},
+    )
+    api = SmemoApiClient("http://smemo.example.org", session=FakeHttpClient(response))  # type: ignore[arg-type]
+
+    with pytest.raises(SmemoApiError) as excinfo:
+        api.health()
+    message = str(excinfo.value)
+    assert "429" in message
+    assert "Zu viele Fehlversuche" in message
+    assert "42" in message
+
+
+def test_unauthorized_reports_expired_session() -> None:
+    response = FakeHttpResponse(401, {"detail": "Anmeldung erforderlich."})
+    api = SmemoApiClient("http://smemo.example.org", session=FakeHttpClient(response))  # type: ignore[arg-type]
+
+    with pytest.raises(SmemoApiError) as excinfo:
+        api.list_sessions()
+    assert "Sitzung abgelaufen oder nicht angemeldet" in str(excinfo.value)
+
+
+def test_login_unauthorized_keeps_generic_message() -> None:
+    """Ein falsches Passwort ist kein „Sitzung abgelaufen“."""
+    response = FakeHttpResponse(
+        401, {"detail": "Anmeldung fehlgeschlagen – Benutzername/Passwort falsch."}
+    )
+    message = SmemoApiClient._error_detail(response, "POST", "/api/auth/login")
+    assert "Anmeldung fehlgeschlagen" in message
+    assert "Sitzung abgelaufen" not in message

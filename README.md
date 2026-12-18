@@ -7,7 +7,8 @@ Client läuft bewusst **nativ** (nicht in Docker), weil Container keinen Zugriff
 auf die Audio-Geräte des Hosts haben.
 
 Transkription, Sprechererkennung und KI-Auswertung laufen auf dem Smemo-Server
-(Repo **`smemo-server`**). Dieser Client verbindet sich per Adresse + API-Token.
+(Repo **`smemo-server`**). Dieser Client verbindet sich per Adresse und
+Benutzerkonto (Anmeldung mit Benutzername/Passwort, optional 2FA).
 
 ## Enthalten
 
@@ -48,8 +49,8 @@ powershell -ExecutionPolicy Bypass -File installer\install.ps1
 
 Der Installer legt eine eigene Python-Umgebung im Benutzerprofil an, installiert
 `smemo-client` und erzeugt einen Start-Eintrag (**Smemo Aufnahme**). Kein
-Admin-Recht nötig. Beim ersten Start: **Server-Adresse** und **Zugangs-Token**
-(optional ein Benutzerkonto).
+Admin-Recht nötig. Beim ersten Start: **Server-Adresse** und **Benutzerkonto**
+(Anmeldung mit Benutzername/Passwort).
 
 Details: [`installer/README.md`](installer/README.md)
 
@@ -82,8 +83,9 @@ python -m smemo_client upload C:\pfad\meeting.m4a --title "Kunde XY"
 ## Verbindung
 
 - **Server-Adresse**: z. B. `http://192.168.1.20:8080` (oder `https://…` hinter Caddy)
-- **Zugangs-Token**: Pflicht; steht auf dem Server in der `.env` (`SMEMO_API_TOKEN`)
-- `SMEMO_API` / `SMEMO_TOKEN` (Umgebung) haben Vorrang vor `recorder.json`
+- **Benutzerkonto**: Benutzername + Passwort (optional 2FA-Code). Gespeichert
+  wird nur die Anmelde-Sitzung, **nie** das Passwort
+- `SMEMO_API` / `SMEMO_USER` (Umgebung) haben Vorrang vor `recorder.json`
 
 Gespeichert wird unter `%APPDATA%\Smemo\recorder.json` (Windows),
 `~/.config/smemo/recorder.json` (Linux) bzw. `~/Library/Application Support/Smemo`.

@@ -174,8 +174,6 @@ def backend_failure_hint(output: str) -> str:
         )
     if "cannot connect" in text or "daemon running" in text:
         return "Docker-Daemon läuft nicht – Docker Desktop bzw. sudo systemctl start docker"
-    if "smemo_api_token" in text:
-        return "SMEMO_API_TOKEN fehlt in .env – ./scripts/pre-install.sh ausführen"
     if "no space left" in text:
         return "kein Speicherplatz mehr auf dem Datenträger"
     return ""
@@ -578,7 +576,6 @@ class SmemoGui:
         env_settings = read_env_file(self.project_root / ".env") if self.project_root else {}
         port = env_settings.get("SMEMO_PORT", "").strip() or "8080"
         self.api_url = self.config.url or f"http://127.0.0.1:{port}"
-        self.token = self.config.token or env_settings.get("SMEMO_API_TOKEN", "").strip()
         self.session_token = self.config.session_token
         # TLS: optionales CA-Bundle (leer = System-Speicher/öffentliche Zertifikate)
         self.ca_bundle = self.config.ca_bundle
@@ -1562,10 +1559,9 @@ class SmemoGui:
 
     # -- Verbindung -----------------------------------------------------------
     def _client(self, timeout: float = 60.0) -> SmemoApiClient:
-        """API-Client mit dem aktuellen Zugang (Token und/oder Benutzer-Sitzung)."""
+        """API-Client mit der aktuellen Benutzer-Sitzung."""
         return SmemoApiClient(
             self.api_url,
-            self.token,
             session_token=self.session_token,
             timeout=timeout,
             ca_bundle=self.ca_bundle,
@@ -1587,7 +1583,6 @@ class SmemoGui:
         """Neue Konfiguration übernehmen, protokollieren und neu verbinden."""
         self.config = saved
         self.api_url = saved.url
-        self.token = saved.token
         self.session_token = saved.session_token
         self.ca_bundle = saved.ca_bundle
         self._log(f"Einstellungen gespeichert: {self.config_file}")
@@ -1599,7 +1594,7 @@ class SmemoGui:
                 f"Anmeldung: Benutzerkonto {saved.username or ''}".rstrip()
             )
         else:
-            self._log("Anmeldung: Zugangs-Token (kein Benutzerkonto)")
+            self._log("Anmeldung: keine Sitzung – bitte über „Einstellungen“ anmelden.")
         if self.ca_bundle:
             self._log(f"TLS: eigene CA aus {self.ca_bundle}")
         self._reconnect()
@@ -1910,8 +1905,8 @@ def main(argv: list[str] | None = None) -> int:
     """Startet die Tkinter-Oberfläche (Rückgabecode für die Kommandozeile).
 
     Beim **ersten Start** (keine Server-Adresse bekannt) erscheint die Einrichtung;
-    ``--settings`` öffnet sie erneut. Vom Launcher gestartet kommen Adresse und
-    Token über die Umgebung (``SMEMO_API``/``SMEMO_TOKEN``) – dann entfällt der Dialog.
+    ``--settings`` öffnet sie erneut. Vom Launcher gestartet kommt die Adresse über
+    die Umgebung (``SMEMO_API``) – dann entfällt der Dialog.
 
     Jeder Start wird protokolliert (``client.log`` im Benutzerprofil): unter
     ``pythonw`` (Startmenü) gibt es keine Konsole, ein stiller Abbruch wäre sonst
@@ -1948,17 +1943,14 @@ def _start(options: list[str]) -> int:
     config = resolve_config(config_file)
     project_root = find_project_root()
     if not config.url and project_root is not None:
-        # Entwicklung im Projektordner: .env liefert Port und Token.
+        # Entwicklung im Projektordner: .env liefert den Port.
         env_settings = read_env_file(project_root / ".env")
         port = env_settings.get("SMEMO_PORT", "").strip() or "8080"
-        config = replace(
-            config,
-            url=f"http://127.0.0.1:{port}",
-            token=config.token or env_settings.get("SMEMO_API_TOKEN", "").strip(),
-        )
+        config = replace(config, url=f"http://127.0.0.1:{port}")
     diagnostics.log(
         f"Konfiguration: {config_file} (Quelle {config.source}, "
-        f"Adresse {config.url or '—'}, Zugang {config.mode})"
+        f"Adresse {config.url or '—'}, Anmeldung "
+        f"{'Benutzerkonto ' + config.username if config.username else 'offen'})"
     )
 
     try:

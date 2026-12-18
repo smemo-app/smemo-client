@@ -23,7 +23,7 @@ class FakeResponse:
 
 
 def test_chat_crud_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = SmemoApiClient("http://smemo.example.org", "gate")
+    api = SmemoApiClient("http://smemo.example.org")
     calls: list[tuple[str, str, dict[str, object]]] = []
 
     def request(method: str, path: str, **kwargs: object) -> FakeResponse:
@@ -88,6 +88,7 @@ class _FakeStreamResponse:
     def __init__(self, lines: list[str], status_code: int = 200) -> None:
         self.status_code = status_code
         self._lines = lines
+        self.headers: dict[str, str] = {}
 
     def iter_lines(self) -> object:
         return iter(self._lines)
@@ -130,7 +131,7 @@ def test_stream_chat_message_parses_sse_events() -> None:
         "",
     ]
     fake = _FakeClient(lines)
-    api = SmemoApiClient("http://smemo.example.org", "gate", session=fake)  # type: ignore[arg-type]
+    api = SmemoApiClient("http://smemo.example.org", session=fake)  # type: ignore[arg-type]
 
     events = list(api.stream_chat_message("c1", content="Hi", attachments=["a1"]))
 
@@ -147,13 +148,21 @@ def test_stream_chat_message_parses_sse_events() -> None:
 
 def test_stream_chat_message_reports_http_error() -> None:
     fake = _FakeClient([], status_code=500)
-    api = SmemoApiClient("http://smemo.example.org", "gate", session=fake)  # type: ignore[arg-type]
+    api = SmemoApiClient("http://smemo.example.org", session=fake)  # type: ignore[arg-type]
     with pytest.raises(SmemoApiError):
         list(api.stream_chat_message("c1", content="Hi"))
 
 
+def test_stream_chat_message_reports_expired_session() -> None:
+    fake = _FakeClient([], status_code=401)
+    api = SmemoApiClient("http://smemo.example.org", session=fake)  # type: ignore[arg-type]
+    with pytest.raises(SmemoApiError) as excinfo:
+        list(api.stream_chat_message("c1", content="Hi"))
+    assert "Sitzung abgelaufen oder nicht angemeldet" in str(excinfo.value)
+
+
 def test_chat_context_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
-    api = SmemoApiClient("http://smemo.example.org", "gate")
+    api = SmemoApiClient("http://smemo.example.org")
     calls: list[tuple[str, str, dict[str, object]]] = []
 
     def request(method: str, path: str, **kwargs: object) -> FakeResponse:

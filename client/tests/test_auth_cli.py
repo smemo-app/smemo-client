@@ -1,4 +1,4 @@
-"""CLI: Login, Registrierung, 2FA, Passwort und gespeicherte Sitzung."""
+"""CLI: Login, 2FA, Passwort und gespeicherte Sitzung."""
 
 from __future__ import annotations
 
@@ -26,14 +26,12 @@ class FakeCliApi:
     def __init__(
         self,
         base_url: str,
-        token: str | None = None,
         *,
         session_token: str = "",
         timeout: float = 0.0,
         ca_bundle: str = "",
     ) -> None:
         self.base_url = base_url
-        self.token = token or ""
         self.session_token = session_token
         self.ca_bundle = ca_bundle
         self.timeout = timeout
@@ -47,11 +45,6 @@ class FakeCliApi:
         self.session_token = "sitzung-login"
         return {"user": {"username": username, "role": "user", "id": "u1"}}
 
-    def register(self, username: str, password: str) -> dict[str, object]:
-        self.calls.append(("register", username, password))
-        self.session_token = "sitzung-register"
-        return {"user": {"username": username, "role": "user", "id": "u2"}}
-
     def logout(self) -> None:
         self.calls.append("logout")
         self.session_token = ""
@@ -63,7 +56,7 @@ class FakeCliApi:
         }
 
     def auth_status(self) -> dict[str, object]:
-        return {"registration": True, "public_origin": "https://smemo.example.org"}
+        return {"public_origin": "https://smemo.example.org"}
 
     def totp_status(self) -> dict[str, object]:
         return {"enabled": False, "confirmed_at": ""}
@@ -103,7 +96,6 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeCliApi.instances.clear()
     for name in (
         "SMEMO_API",
-        "SMEMO_TOKEN",
         "SMEMO_USER",
         "SMEMO_CA_BUNDLE",
         "SMEMO_RECORDER_CONFIG",
@@ -114,7 +106,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _config(tmp_path: Path, **overrides: object) -> Path:
     path = tmp_path / "recorder.json"
-    values: dict[str, object] = {"url": "http://server:8080", "token": "gate"}
+    values: dict[str, object] = {"url": "http://server:8080"}
     values.update(overrides)
     save_config(RecorderConfig(**values), path)  # type: ignore[arg-type]
     return path
@@ -129,7 +121,6 @@ def test_parser_contains_account_commands() -> None:
     choices = parser._subparsers._group_actions[0].choices  # type: ignore[attr-defined]
     for command in (
         "login",
-        "register",
         "logout",
         "whoami",
         "totp",
@@ -137,6 +128,7 @@ def test_parser_contains_account_commands() -> None:
         "logins",
     ):
         assert command in choices
+    assert "register" not in choices
 
 
 def test_login_saves_session(
@@ -165,25 +157,10 @@ def test_login_saves_session(
     assert "Angemeldet als anna" in capsys.readouterr().out
 
 
-def test_register_saves_session(tmp_path: Path) -> None:
-    config_file = _config(tmp_path)
-    code = cli._handle_register(
-        _args(
-            "register",
-            "--username",
-            "bob",
-            "--password",
-            "passwort1234",
-            "--config",
-            str(config_file),
-        )
-    )
-
-    assert code == 0
-    saved = load_config(config_file)
-    assert saved.username == "bob"
-    assert saved.session_token == "sitzung-register"
-    assert ("register", "bob", "passwort1234") in FakeCliApi.instances[0].calls
+def test_token_option_is_gone(tmp_path: Path) -> None:
+    """Der gemeinsame Zugangs-Token existiert nicht mehr."""
+    with pytest.raises(SystemExit):
+        _args("health", "--token", "gate")
 
 
 def test_logout_removes_session(tmp_path: Path) -> None:
@@ -262,8 +239,8 @@ def test_connection_uses_saved_session(tmp_path: Path) -> None:
     config_file = _config(tmp_path, session_token="sitzung-1")
     args = _args("record", "--no-upload", "--config", str(config_file))
 
-    api_url, token, _ca_bundle, session = cli._connection(args)
+    api_url, ca_bundle, session = cli._connection(args)
 
     assert api_url == "http://server:8080"
-    assert token == "gate"
+    assert ca_bundle == ""
     assert session == "sitzung-1"

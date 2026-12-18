@@ -33,9 +33,6 @@ def _add_auth_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--api", default=None, help="Server-Adresse (Standard: gespeicherte Konfiguration)"
     )
-    parser.add_argument(
-        "--token", default=None, help="Zugangs-Token (Standard: gespeicherte Konfiguration)"
-    )
     parser.add_argument("--ca-bundle", default=None, help=CA_HELP)
     parser.add_argument("--config", default=None, help=CONFIG_HELP)
     parser.add_argument("--json", action="store_true", help="Ergebnis als JSON ausgeben")
@@ -54,7 +51,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     health = subparsers.add_parser("health", help="Backend-Erreichbarkeit prüfen")
     health.add_argument("--api", default=None)
-    health.add_argument("--token", default=None)
     health.add_argument("--ca-bundle", default=None, help=CA_HELP)
     health.add_argument("--config", default=None, help=CONFIG_HELP)
 
@@ -92,7 +88,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Lokale Aufnahmen im Klartext behalten (überschreibt die Einstellung)",
     )
     record.add_argument("--api", default=None)
-    record.add_argument("--token", default=None)
     record.add_argument("--ca-bundle", default=None, help=CA_HELP)
     record.add_argument("--config", default=None, help=CONFIG_HELP)
 
@@ -105,7 +100,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--speakers", type=int, default=0, help="Erwartete Sprecherzahl (0 = automatisch)"
     )
     upload.add_argument("--api", default=None)
-    upload.add_argument("--token", default=None)
     upload.add_argument("--ca-bundle", default=None, help=CA_HELP)
     upload.add_argument("--config", default=None, help=CONFIG_HELP)
 
@@ -159,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     gui.add_argument(
         "--settings",
         action="store_true",
-        help="Einrichtung öffnen (Server-Adresse, Zugangs-Token, Benutzerkonto)",
+        help="Einrichtung öffnen (Server-Adresse, Benutzerkonto)",
     )
     gui.add_argument(
         "--config",
@@ -178,15 +172,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--totp", default=None, help="2FA-Code (6 Stellen, nur bei aktiviertem 2FA)"
     )
     _add_auth_args(login)
-
-    register = subparsers.add_parser(
-        "register", help="Konto anlegen (Selbst-Registrierung mit Zugangs-Token)"
-    )
-    register.add_argument("--username", required=True)
-    register.add_argument(
-        "--password", default=None, help="Passwort (min. 10 Zeichen; leer = Abfrage)"
-    )
-    _add_auth_args(register)
 
     logout = subparsers.add_parser("logout", help="Benutzer-Sitzung beenden")
     _add_auth_args(logout)
@@ -273,9 +258,9 @@ def _handle_record(args: argparse.Namespace) -> int:
     api = None
     api_url = args.api
     if options.upload:
-        api_url, token, ca_bundle, session_token = _connection(args)
+        api_url, ca_bundle, session_token = _connection(args)
         api = SmemoApiClient(
-            api_url, token, session_token=session_token, ca_bundle=ca_bundle
+            api_url, session_token=session_token, ca_bundle=ca_bundle
         )
         try:
             health = api.health()
@@ -332,8 +317,6 @@ def main(argv: list[str] | None = None) -> int:
         return _handle_gui(args)
     if args.command == "login":
         return _handle_login(args)
-    if args.command == "register":
-        return _handle_register(args)
     if args.command == "logout":
         return _handle_logout(args)
     if args.command == "whoami":
@@ -356,23 +339,21 @@ def _config_file(value: str | None) -> Path:
     return Path(value).expanduser() if value else config_path()
 
 
-def _connection(args: argparse.Namespace) -> tuple[str, str, str, str]:
-    """Adresse/Token/CA/Sitzung aus Parametern und gespeicherter Konfiguration."""
+def _connection(args: argparse.Namespace) -> tuple[str, str, str]:
+    """Adresse/CA/Sitzung aus Parametern und gespeicherter Konfiguration."""
     config = resolve_config(_config_file(getattr(args, "config", None)))
     api_value = getattr(args, "api", None)
     if api_value:
         api_url = normalize_server_url(api_value)
     else:
         api_url = config.url or "http://127.0.0.1:8080"
-    token_value = getattr(args, "token", None)
-    token = (token_value if token_value is not None else config.token).strip()
     ca_value = getattr(args, "ca_bundle", None)
     ca_bundle = (ca_value if ca_value is not None else config.ca_bundle).strip()
-    session = config.session_token if token_value is None else ""
-    return api_url, token, ca_bundle, session
+    return api_url, ca_bundle, config.session_token
 
 
-def _auth_target(args: argparse.Namespace) -> tuple[RecorderConfig, Path, str, str, str]:
+def _account_client(args: argparse.Namespace) -> tuple[RecorderConfig, Path, SmemoApiClient]:
+    """Konfiguration und API-Client für die Konto-Befehle (Benutzer-Sitzung)."""
     config_file = _config_file(getattr(args, "config", None))
     config = resolve_config(config_file)
     api_value = getattr(args, "api", None)
@@ -382,17 +363,10 @@ def _auth_target(args: argparse.Namespace) -> tuple[RecorderConfig, Path, str, s
             "Keine Server-Adresse bekannt – --api angeben oder zuerst die "
             "Einrichtung (gui --settings) ausführen."
         )
-    token_value = getattr(args, "token", None)
-    token = (token_value if token_value is not None else config.token).strip()
     ca_value = getattr(args, "ca_bundle", None)
     ca_bundle = (ca_value if ca_value is not None else config.ca_bundle).strip()
-    return config, config_file, url, token, ca_bundle
-
-
-def _auth_client(args: argparse.Namespace) -> tuple[RecorderConfig, Path, SmemoApiClient]:
-    config, config_file, url, token, ca_bundle = _auth_target(args)
     api = SmemoApiClient(
-        url, token, session_token=config.session_token, timeout=20.0, ca_bundle=ca_bundle
+        url, session_token=config.session_token, timeout=20.0, ca_bundle=ca_bundle
     )
     return config, config_file, api
 
@@ -408,7 +382,6 @@ def _save_auth(
     updated = replace(
         config,
         url=api.base_url,
-        token=api.token,
         username=(username or "").strip(),
         session_token=session_token,
         ca_bundle=api.ca_bundle,
@@ -431,7 +404,7 @@ def _print_error(message: str) -> int:
 
 def _handle_login(args: argparse.Namespace) -> int:
     try:
-        config, config_file, api = _auth_client(args)
+        config, config_file, api = _account_client(args)
     except ValueError as exc:
         return _print_error(str(exc))
     try:
@@ -483,50 +456,9 @@ def _handle_login(args: argparse.Namespace) -> int:
     return 0
 
 
-def _handle_register(args: argparse.Namespace) -> int:
-    try:
-        config, config_file, api = _auth_client(args)
-    except ValueError as exc:
-        return _print_error(str(exc))
-    try:
-        password = args.password
-        if password is None:
-            password = _prompt_password("Passwort (min. 10 Zeichen)", confirm=True)
-        if len(password) < 10:
-            return _print_error("Das Passwort muss mindestens 10 Zeichen haben.")
-        body = api.register(str(args.username), password)
-        _save_auth(
-            config,
-            config_file,
-            api,
-            username=str(args.username),
-            session_token=api.session_token,
-        )
-        user = body.get("user") or {}
-    except (SmemoApiError, ValueError, OSError) as exc:
-        return _print_error(str(exc))
-    finally:
-        api.close()
-    if args.json:
-        print(
-            json.dumps(
-                {"user": user, "session_saved": str(config_file)},
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
-    else:
-        print(
-            f"Konto erstellt: {user.get('username') or args.username} "
-            f"(Rolle {user.get('role') or 'user'}) – Sitzung gespeichert: {config_file}"
-        )
-        print("2FA: smemo-client totp setup && smemo-client totp enable <CODE>")
-    return 0
-
-
 def _handle_logout(args: argparse.Namespace) -> int:
     try:
-        config, config_file, api = _auth_client(args)
+        config, config_file, api = _account_client(args)
     except ValueError as exc:
         return _print_error(str(exc))
     had_session = bool(config.session_token)
@@ -552,7 +484,7 @@ def _handle_logout(args: argparse.Namespace) -> int:
 
 def _handle_whoami(args: argparse.Namespace) -> int:
     try:
-        _config, _path, api = _auth_client(args)
+        _config, _path, api = _account_client(args)
     except ValueError as exc:
         return _print_error(str(exc))
     try:
@@ -573,18 +505,14 @@ def _handle_whoami(args: argparse.Namespace) -> int:
         )
         if user.get("totp_enabled"):
             print("2FA: aktiv")
-    elif me.get("authenticated"):
-        print("Angemeldet mit dem Zugangs-Token (Break-Glass).")
     else:
         print("Nicht angemeldet (keine gültige Sitzung).")
-    if status.get("registration"):
-        print("Selbst-Registrierung ist auf diesem Server aktiviert.")
     return 0
 
 
 def _handle_totp(args: argparse.Namespace) -> int:
     try:
-        _config, _path, api = _auth_client(args)
+        _config, _path, api = _account_client(args)
     except ValueError as exc:
         return _print_error(str(exc))
     command = str(getattr(args, "totp_command", ""))
@@ -641,7 +569,7 @@ def _handle_password(args: argparse.Namespace) -> int:
     if str(getattr(args, "password_command", "")) != "change":
         return _print_error("Unbekannter password-Befehl.")
     try:
-        config, config_file, api = _auth_client(args)
+        config, config_file, api = _account_client(args)
     except ValueError as exc:
         return _print_error(str(exc))
     try:
@@ -669,7 +597,7 @@ def _handle_password(args: argparse.Namespace) -> int:
 
 def _handle_logins(args: argparse.Namespace) -> int:
     try:
-        _config, _path, api = _auth_client(args)
+        _config, _path, api = _account_client(args)
     except ValueError as exc:
         return _print_error(str(exc))
     try:
@@ -696,9 +624,9 @@ def _handle_logins(args: argparse.Namespace) -> int:
 
 
 def _handle_health(args: argparse.Namespace) -> int:
-    api_url, token, ca_bundle, session_token = _connection(args)
+    api_url, ca_bundle, session_token = _connection(args)
     api = SmemoApiClient(
-        api_url, token, session_token=session_token, ca_bundle=ca_bundle
+        api_url, session_token=session_token, ca_bundle=ca_bundle
     )
     try:
         print(json.dumps(api.health(), ensure_ascii=False, indent=2))
@@ -728,9 +656,9 @@ def _handle_gui(args: argparse.Namespace) -> int:
 
 
 def _handle_upload(args: argparse.Namespace) -> int:
-    api_url, token, ca_bundle, session_token = _connection(args)
+    api_url, ca_bundle, session_token = _connection(args)
     api = SmemoApiClient(
-        api_url, token, session_token=session_token, ca_bundle=ca_bundle
+        api_url, session_token=session_token, ca_bundle=ca_bundle
     )
     try:
         detail = api.upload_file(
@@ -778,7 +706,7 @@ def _handle_trust(args: argparse.Namespace) -> int:
         return 1
     print(f"Kombi-Bundle (öffentliche CAs + eigene CA): {bundle}")
     print(f"Eingetragen in: {path}")
-    print("Prüfen: smemo-client health --api https://<server>:8443 --token <token>")
+    print("Prüfen: smemo-client health --api https://<server>:8443")
     return 0
 
 

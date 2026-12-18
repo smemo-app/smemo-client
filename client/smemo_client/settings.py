@@ -10,7 +10,7 @@ deshalb im Benutzerprofil:
 **Reihenfolge der Auflösung**
 
 1. Umgebungsvariablen (so startet der Launcher das Fenster zum Debuggen:
-   ``SMEMO_API``, ``SMEMO_TOKEN``, ``SMEMO_ROOT``),
+   ``SMEMO_API``, ``SMEMO_USER``, ``SMEMO_ROOT``),
 2. Benutzer-Konfiguration (Datei oben),
 3. sonst: Einrichtungsdialog beim ersten Start.
 
@@ -20,7 +20,8 @@ im Ordner ``data`` **neben dem Programm** – ohne Spuren im Benutzerprofil. Ist
 dieser Ordner nicht beschreibbar (z. B. unter ``Program Files``), gilt wieder
 das Benutzerprofil. ``SMEMO_RECORDER_CONFIG`` hat immer Vorrang.
 
-Der Token wird nur lokal gespeichert (Dateirechte 0600, best effort).
+Der Zugang ist eine **Benutzer-Sitzung**; sie wird nur lokal gespeichert
+(Dateirechte 0600, best effort).
 """
 
 from __future__ import annotations
@@ -37,7 +38,6 @@ from . import secretstore
 APP_DIRNAME = "Smemo"
 CONFIG_FILENAME = "recorder.json"
 ENV_URL = "SMEMO_API"
-ENV_TOKEN = "SMEMO_TOKEN"
 ENV_USER = "SMEMO_USER"
 ENV_CONFIG = "SMEMO_RECORDER_CONFIG"
 ENV_ROOT = "SMEMO_ROOT"
@@ -172,12 +172,11 @@ def normalize_server_url(value: str) -> str:
 class RecorderConfig:
     """Zugang des Aufnahme-Clients.
 
-    ``token``/``session_token`` landen **nicht** in ``recorder.json``, sondern in
-    der geschützten Ablage (:mod:`smemo_client.secretstore`).
+    Das ``session_token`` (Anmelde-Sitzung) landet **nicht** in ``recorder.json``,
+    sondern in der geschützten Ablage (:mod:`smemo_client.secretstore`).
     """
 
     url: str = ""
-    token: str = ""
     username: str = ""
     session_token: str = ""
     #: Optionaler PEM-Bundle mit zusätzlichen Wurzeln (eigene CA, Kombi-Bundle).
@@ -188,12 +187,7 @@ class RecorderConfig:
 
     @property
     def configured(self) -> bool:
-        return bool(self.url and (self.token or self.session_token))
-
-    @property
-    def mode(self) -> str:
-        """``session`` (Benutzerkonto) oder ``token`` (nur Zugangs-Token)."""
-        return "session" if self.session_token else "token"
+        return bool(self.url and self.session_token)
 
     def as_dict(self) -> dict[str, str | bool]:
         """Nicht-geheime Werte für ``recorder.json``."""
@@ -207,7 +201,6 @@ class RecorderConfig:
     def as_secrets(self) -> dict[str, str]:
         """Geheime Werte für die geschützte Ablage."""
         return {
-            "token": self.token,
             "session_token": self.session_token,
         }
 
@@ -215,9 +208,9 @@ class RecorderConfig:
 def load_config(path: Path | None = None) -> RecorderConfig:
     """Konfiguration lesen; fehlende/kaputte Datei → leere Konfiguration.
 
-    Token und Anmelde-Sitzung werden aus der geschützten Ablage gelesen; ältere
-    Dateien mit ``token``/``session_token`` im Klartext werden automatisch
-    migriert (die Klartextwerte verschwinden dabei aus ``recorder.json``).
+    Die Anmelde-Sitzung wird aus der geschützten Ablage gelesen; ältere Dateien
+    mit ``session_token`` im Klartext werden automatisch migriert (der
+    Klartextwert verschwindet dabei aus ``recorder.json``).
     """
     target = path or config_path()
     try:
@@ -232,19 +225,17 @@ def load_config(path: Path | None = None) -> RecorderConfig:
         return value.strip() if isinstance(value, str) else ""
 
     stored = secretstore.load(target)
-    legacy_token = text("token")
     legacy_session = text("session_token")
     flag = raw.get("encrypt_recordings")
     config = RecorderConfig(
         url=text("url"),
-        token=str(stored.get("token") or legacy_token or ""),
         username=text("username"),
         session_token=str(stored.get("session_token") or legacy_session or ""),
         ca_bundle=text("ca_bundle"),
         encrypt_recordings=flag if isinstance(flag, bool) else False,
         source="file",
     )
-    if legacy_token or legacy_session:
+    if legacy_session:
         # Migration: Geheimnisse gehören nicht in die Klartextdatei.
         try:
             save_config(config, target)
@@ -265,7 +256,7 @@ def save_config(config: RecorderConfig, path: Path | None = None) -> Path:
             target.chmod(0o600)
         except OSError:
             pass
-    # Token/Sitzung in die geschützte Ablage (DPAPI unter Windows, sonst 0600).
+    # Anmelde-Sitzung in die geschützte Ablage (DPAPI unter Windows, sonst 0600).
     values = secretstore.load(target)
     values.update(dict(config.as_secrets()))
     secretstore.save(values, target)
@@ -286,10 +277,9 @@ def resolve_config(path: Path | None = None) -> RecorderConfig:
     """Konfiguration aus Umgebung (Launcher) bzw. Benutzerprofil."""
     stored = load_config(path)
     env_url = (os.environ.get(ENV_URL) or "").strip()
-    env_token = (os.environ.get(ENV_TOKEN) or "").strip()
     env_ca = (os.environ.get(ENV_CA_BUNDLE) or "").strip()
     env_encrypt = _env_flag(ENV_ENCRYPT_RECORDINGS)
-    if not env_url and not env_token and not env_ca and env_encrypt is None:
+    if not env_url and not env_ca and env_encrypt is None:
         return stored
     url = stored.url
     if env_url:
@@ -299,22 +289,21 @@ def resolve_config(path: Path | None = None) -> RecorderConfig:
             url = env_url.rstrip("/")
     return RecorderConfig(
         url=url,
-        token=env_token or stored.token,
         username=(os.environ.get(ENV_USER) or "").strip() or stored.username,
-        session_token="" if env_token else stored.session_token,
+        session_token=stored.session_token,
         # Nur die CA aus der Umgebung: Datei-Eintrag (Benutzerprofil) bleibt sonst.
         ca_bundle=env_ca or stored.ca_bundle,
         encrypt_recordings=(
             stored.encrypt_recordings if env_encrypt is None else env_encrypt
         ),
-        source="env" if (env_url or env_token) else stored.source,
+        source="env" if env_url else stored.source,
     )
 
 
 def needs_setup(config: RecorderConfig) -> bool:
     """Erststart: ohne Server-Adresse kann der Client nichts aufnehmen.
 
-    Der Token ist je nach Instanz optional (Gate/Benutzerkonten oder offener
-    Testbetrieb) – er wird im Einrichtungsdialog trotzdem abgefragt.
+    Der Zugang ist eine Benutzer-Sitzung; ohne Adresse ist das Programm nicht
+    einsatzbereit.
     """
     return not config.url

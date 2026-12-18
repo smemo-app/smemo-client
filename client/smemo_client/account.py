@@ -100,7 +100,7 @@ class AccountDialog:
         self.user_label = ttk.Label(tab, text="—")
         self.user_label.grid(row=0, column=1, sticky="w", padx=(10, 0))
 
-        ttk.Label(tab, text="Zugangsart").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(tab, text="Anmeldung").grid(row=1, column=0, sticky="w", pady=(4, 0))
         self.mode_label = ttk.Label(tab, text="—")
         self.mode_label.grid(row=1, column=1, sticky="w", padx=(10, 0), pady=(4, 0))
 
@@ -223,7 +223,6 @@ class AccountDialog:
         make = self.api_factory or SmemoApiClient
         return make(
             self.config.url,
-            self.config.token,
             session_token=self.config.session_token,
             timeout=20.0,
             ca_bundle=self.config.ca_bundle,
@@ -284,7 +283,7 @@ class AccountDialog:
     def _set_logged_out(self) -> None:
         self.info_label.configure(text=f"Server: {self.config.url}")
         self.user_label.configure(text="nicht angemeldet")
-        self.mode_label.configure(text="Zugangs-Token (Break-Glass)")
+        self.mode_label.configure(text="—")
         self.totp_state_label.configure(text="—")
         self.totp_detail_label.configure(
             text="2FA ist nur mit Benutzerkonto verfügbar."
@@ -325,9 +324,7 @@ class AccountDialog:
             + (f" ({role})" if role else "")
         )
         self.user_label.configure(text=name or "—")
-        self.mode_label.configure(
-            text="Benutzerkonto" if user.get("id") else "Zugangs-Token (Break-Glass)"
-        )
+        self.mode_label.configure(text="Benutzerkonto")
         if bool(totp.get("enabled")):
             self.totp_state_label.configure(text="aktiv")
             detail = "2FA ist aktiv."

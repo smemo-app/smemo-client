@@ -1,4 +1,4 @@
-"""HTTP-Client für die lokale Smemo-API (Token, Chunk-Upload, Datei-Upload).
+"""HTTP-Client für die lokale Smemo-API (Sitzung, Chunk-Upload, Datei-Upload).
 
 **TLS:** Die Prüfung bleibt immer aktiv – es wird nur die Quelle der
 Wurzelzertifikate gewählt (siehe :func:`verify_context`):
@@ -17,6 +17,7 @@ import json
 import os
 import ssl
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -37,6 +38,12 @@ TLS_HELP = (
     "(SMEMO_CA_BUNDLE bzw. `smemo-client trust --ca <smemo-ca.crt>`). "
     "Anleitung: client/docs/TLS.md."
 )
+
+
+#: Hinweis bei ``429`` (Login-Rate-Limit bzw. Kontosperre).
+RETRY_HINT = "Zu viele Fehlversuche – bitte einen Moment warten."
+#: Hinweis bei ``401`` (abgelaufene oder fehlende Sitzung).
+SESSION_EXPIRED_HINT = "Sitzung abgelaufen oder nicht angemeldet – bitte neu anmelden."
 
 
 class SmemoApiError(RuntimeError):
@@ -98,13 +105,9 @@ def describe_transport_error(exc: Exception) -> str:
 class SmemoApiClient:
     """HTTP-Client für die Smemo-API.
 
-    Zwei Zugänge werden unterstützt:
-
-    * ``token`` – gemeinsamer **Zugangs-Token** (``X-API-Token``): erfüllt das Gate
-      und gilt im Break-Glass-Fall als Admin-Zugang.
-    * ``session_token`` – Anmelde-Token eines **Benutzerkontos** (``Authorization:
-      Bearer``). Wird über :meth:`login` geholt; das Backend prüft ihn ohne
-      Cookie, deshalb ist hier kein CSRF-Token nötig.
+    Zugriff gibt es nur mit **Benutzerkonto**: :meth:`login` holt eine
+    Anmelde-Sitzung, deren Wert als ``Authorization: Bearer`` gesendet wird. Das
+    Backend prüft den Bearer ohne Cookie, deshalb ist hier kein CSRF-Token nötig.
 
     Zur TLS-Prüfung: ``ca_bundle`` (Pfad zu einer PEM-Datei) hat Vorrang vor
     ``SMEMO_CA_BUNDLE``; ohne Angabe wird der System-Store bzw. ``certifi``
@@ -114,7 +117,6 @@ class SmemoApiClient:
     def __init__(
         self,
         base_url: str,
-        token: str | None = None,
         *,
         session_token: str | None = None,
         timeout: float = 60.0,
@@ -122,7 +124,6 @@ class SmemoApiClient:
         session: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.token = (token if token is not None else os.environ.get("SMEMO_TOKEN", "")).strip()
         self.session_token = (session_token or "").strip()
         self.ca_bundle = (
             ca_bundle if ca_bundle is not None else os.environ.get(ENV_CA_BUNDLE, "")
@@ -145,21 +146,54 @@ class SmemoApiClient:
     # -- intern --------------------------------------------------------------
     def _headers(self) -> dict[str, str]:
         headers: dict[str, str] = {}
-        if self.token:
-            headers["X-API-Token"] = self.token
         if self.session_token:
             headers["Authorization"] = f"Bearer {self.session_token}"
         return headers
 
     @staticmethod
-    def _error_detail(response: httpx.Response, method: str, path: str) -> str:
+    def _retry_hint(headers: Mapping[str, str]) -> str:
+        """``Retry-After`` (Sekunden) in einen Wartehinweis übersetzen."""
+        raw = (headers.get("Retry-After") or "").strip()
+        try:
+            seconds = max(1, int(float(raw)))
+        except (TypeError, ValueError):
+            return "Bitte einen Moment warten und erneut versuchen."
+        return f"Bitte {seconds} s warten und erneut versuchen."
+
+    @classmethod
+    def _error_message(
+        cls,
+        *,
+        method: str,
+        path: str,
+        status_code: int,
+        detail: str,
+        headers: Mapping[str, str],
+    ) -> str:
+        message = f"{method} {path} -> {status_code}: {detail}"
+        if status_code == 429:
+            return f"{message} ({cls._retry_hint(headers)})"
+        # Login meldet einen 401 als „falsche Zugangsdaten" – nur bei
+        # sitzungsgeschützten Aufrufen auf die abgelaufene Sitzung hinweisen.
+        if status_code == 401 and not path.endswith("/auth/login"):
+            return f"{message} {SESSION_EXPIRED_HINT}"
+        return message
+
+    @classmethod
+    def _error_detail(cls, response: httpx.Response, method: str, path: str) -> str:
         detail = ""
         try:
             payload = response.json()
             detail = str(payload.get("detail") or payload)
         except ValueError:
             detail = response.text[:300]
-        return f"{method} {path} -> {response.status_code}: {detail}"
+        return cls._error_message(
+            method=method,
+            path=path,
+            status_code=response.status_code,
+            detail=detail,
+            headers=response.headers,
+        )
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         headers = {**self._headers(), **kwargs.pop("headers", {})}
@@ -183,11 +217,11 @@ class SmemoApiClient:
         return self._request("GET", "/api/auth/me").json()
 
     def auth_status(self) -> dict[str, Any]:
-        """Öffentlicher Auth-Status (Mehrbenutzer, Registrierung, Gate, HTTPS)."""
+        """Öffentlicher Auth-Status (Mehrbenutzer, HTTPS)."""
         return self._request("GET", "/api/auth/status").json()
 
     def _post_session(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """POST, das eine Benutzer-Sitzung als Cookie liefert (Login/Registrierung).
+        """POST, das eine Benutzer-Sitzung als Cookie liefert (Login).
 
         Das Backend setzt das Anmelde-Token nur als Cookie. Deshalb läuft der
         Aufruf über einen eigenen Client **ohne** Cookie-Speicher: so bleibt der
@@ -231,17 +265,6 @@ class SmemoApiClient:
         if code:
             payload["totp"] = code
         return self._post_session("/api/auth/login", payload)
-
-    def register(self, username: str, password: str) -> dict[str, Any]:
-        """Konto anlegen (Selbst-Registrierung; benötigt den Zugangs-Token).
-
-        Neue Konten haben immer die Rolle ``user``. Die Antwort enthält bereits
-        die Sitzung – der Client kann direkt weiterarbeiten.
-        """
-        return self._post_session(
-            "/api/auth/register", {"username": username, "password": password}
-        )
-
 
     def logout(self) -> None:
         if not self.session_token:
@@ -348,29 +371,99 @@ class SmemoApiClient:
     def get_session(self, session_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/sessions/{session_id}").json()
 
-    def list_sessions(self) -> list[dict[str, Any]]:
-        return self._request("GET", "/api/sessions").json().get("sessions", [])
+    def list_sessions(self, folder: str | None = None) -> list[dict[str, Any]]:
+        """Eigene Aufnahmen; ``folder`` filtert nach Ordner (``"root"`` = ohne)."""
+        if folder:
+            response = self._request("GET", "/api/sessions", params={"folder": folder})
+        else:
+            response = self._request("GET", "/api/sessions")
+        return response.json().get("sessions", [])
 
     def list_tags(self) -> list[dict[str, Any]]:
-        """Farbige Tags des Kontos."""
+        """Tags des Kontos (nur ``id`` und ``label`` – keine Farbe mehr)."""
         return self._request("GET", "/api/tags").json().get("tags", [])
 
     def set_session_tags(
         self, session_id: str, tags: list[dict[str, str]]
     ) -> list[dict[str, Any]]:
+        """Tags einer Aufnahme setzen – es wird nur das ``label`` gesendet."""
+        labels = [
+            {"label": str(item.get("label") or "")}
+            for item in tags
+            if str(item.get("label") or "").strip()
+        ]
         return (
-            self._request("PUT", f"/api/sessions/{session_id}/tags", json={"tags": tags})
+            self._request("PUT", f"/api/sessions/{session_id}/tags", json={"tags": labels})
             .json()
             .get("tags", [])
         )
 
+    def update_session(self, session_id: str, **fields: Any) -> dict[str, Any]:
+        """Beliebige Felder einer Aufnahme ändern (z. B. ``title``, ``favorite``)."""
+        return self._request("PATCH", f"/api/sessions/{session_id}", json=fields).json()
+
     def set_session_favorite(self, session_id: str, value: bool) -> dict[str, Any]:
-        return self._request(
-            "PATCH", f"/api/sessions/{session_id}", json={"favorite": bool(value)}
-        ).json()
+        return self.update_session(session_id, favorite=bool(value))
 
     def delete_session(self, session_id: str) -> None:
         self._request("DELETE", f"/api/sessions/{session_id}")
+
+    # -- Ordner ---------------------------------------------------------------
+    def list_folders(self) -> list[dict[str, Any]]:
+        """Ordnerbaum des Kontos (``id``, ``name``, ``parent_id``)."""
+        return self._request("GET", "/api/folders").json().get("folders", [])
+
+    def create_folder(self, name: str, parent_id: str | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": name}
+        if parent_id:
+            payload["parent_id"] = parent_id
+        return self._request("POST", "/api/folders", json=payload).json().get("folder", {})
+
+    def update_folder(
+        self,
+        folder_id: str,
+        *,
+        name: str | None = None,
+        parent_id: str | None = None,
+        move: bool = False,
+    ) -> dict[str, Any]:
+        """Ordner umbenennen (``name``) und/oder verschieben (``move``+``parent_id``)."""
+        payload: dict[str, Any] = {}
+        if name is not None:
+            payload["name"] = name
+        if move:
+            payload["move"] = True
+            payload["parent_id"] = parent_id
+        return (
+            self._request("PATCH", f"/api/folders/{folder_id}", json=payload)
+            .json()
+            .get("folder", {})
+        )
+
+    def delete_folder(self, folder_id: str) -> None:
+        self._request("DELETE", f"/api/folders/{folder_id}")
+
+    def move_sessions(
+        self, session_ids: list[str], folder_id: str | None = None
+    ) -> dict[str, Any]:
+        """Aufnahmen in einen Ordner verschieben (``folder_id=None`` = Wurzel)."""
+        return self._request(
+            "POST",
+            "/api/sessions/move",
+            json={"ids": list(session_ids), "folder_id": folder_id},
+        ).json()
+
+    def update_preferences(self, *, context_latest_limit: int) -> dict[str, Any]:
+        """Eigene Einstellungen (Anzahl der „letzten“ Aufnahmen im Chat-Kontext)."""
+        return (
+            self._request(
+                "PATCH",
+                "/api/auth/preferences",
+                json={"context_latest_limit": int(context_latest_limit)},
+            )
+            .json()
+            .get("preferences", {})
+        )
 
     # -- Chat -----------------------------------------------------------------
     def chat_models(self) -> dict[str, Any]:
@@ -486,7 +579,15 @@ class SmemoApiClient:
             ) as response:
                 if response.status_code >= 400:
                     detail = response.read().decode("utf-8", "replace")[:300]
-                    raise SmemoApiError(f"POST {path} -> {response.status_code}: {detail}")
+                    raise SmemoApiError(
+                        self._error_message(
+                            method="POST",
+                            path=path,
+                            status_code=response.status_code,
+                            detail=detail,
+                            headers=response.headers,
+                        )
+                    )
                 for line in response.iter_lines():
                     text = line.strip()
                     if not text.startswith("data:"):

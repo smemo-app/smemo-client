@@ -291,4 +291,4 @@ if (Test-Path -LiteralPath $uninstall) {
 
 Say ""
 Say "Fertig. Starte das Programm über das Startmenü („Smemo Aufnahme“)."
-Say "Beim ersten Start: Server-Adresse, Zugangs-Token und – falls genutzt – Benutzerkonto eintragen."
+Say "Beim ersten Start: Server-Adresse und Benutzerkonto (Anmeldung) eintragen."

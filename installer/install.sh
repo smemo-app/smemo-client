@@ -124,5 +124,5 @@ if [ -d "$HOME/.local/bin" ]; then
 fi
 
 say ""
-say "Fertig. Starte „Smemo Aufnahme“ und trage beim ersten Start Server-Adresse,"
-say "Zugangs-Token und – falls genutzt – Benutzerkonto ein."
+say "Fertig. Starte „Smemo Aufnahme“ und trage beim ersten Start Server-Adresse und"
+say "das Benutzerkonto (Anmeldung) ein."

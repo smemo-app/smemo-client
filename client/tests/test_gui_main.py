@@ -87,7 +87,7 @@ def test_first_run_opens_setup_and_cancel_stops(environment) -> None:
 
 def test_first_run_with_saved_config_starts_gui(environment) -> None:
     _set_config(environment, RecorderConfig())
-    saved = RecorderConfig(url="http://server:8080", token="t", source="file")
+    saved = RecorderConfig(url="http://server:8080", source="file")
     environment["saved"] = saved
 
     assert gui.main([]) == 0
@@ -96,7 +96,7 @@ def test_first_run_with_saved_config_starts_gui(environment) -> None:
 
 
 def test_configured_start_skips_setup(environment) -> None:
-    _set_config(environment, RecorderConfig(url="http://server:8080", token="t"))
+    _set_config(environment, RecorderConfig(url="http://server:8080"))
 
     assert gui.main(["--no-preview"]) == 0
     assert environment["dialogs"] == []
@@ -105,7 +105,7 @@ def test_configured_start_skips_setup(environment) -> None:
 
 
 def test_settings_flag_reopens_setup(environment) -> None:
-    config = RecorderConfig(url="http://server:8080", token="t")
+    config = RecorderConfig(url="http://server:8080")
     _set_config(environment, config)
     environment["saved"] = None  # abbrechen: Fenster startet trotzdem
 
@@ -116,7 +116,7 @@ def test_settings_flag_reopens_setup(environment) -> None:
 
 def test_config_option_is_used(environment, tmp_path: Path) -> None:
     _set_config(environment, RecorderConfig())
-    environment["saved"] = RecorderConfig(url="http://server:8080", token="t")
+    environment["saved"] = RecorderConfig(url="http://server:8080")
 
     other = tmp_path / "andere.json"
     assert gui.main(["--config", str(other)]) == 0
@@ -125,7 +125,7 @@ def test_config_option_is_used(environment, tmp_path: Path) -> None:
 
 def test_start_failure_is_logged_and_reported(environment, tmp_path: Path) -> None:
     """Unter pythonw gibt es keine Konsole: Fehler müssen im Protokoll landen."""
-    _set_config(environment, RecorderConfig(url="http://server:8080", token="t"))
+    _set_config(environment, RecorderConfig(url="http://server:8080"))
     environment["raise_in_gui"] = True
 
     assert gui.main([]) == 1
@@ -139,7 +139,7 @@ def test_start_failure_is_logged_and_reported(environment, tmp_path: Path) -> No
 
 
 def test_startup_is_logged(environment, tmp_path: Path) -> None:
-    _set_config(environment, RecorderConfig(url="http://server:8080", token="t"))
+    _set_config(environment, RecorderConfig(url="http://server:8080"))
     assert gui.main([]) == 0
     log = (tmp_path / "client.log").read_text(encoding="utf-8")
     assert "Start: Python" in log

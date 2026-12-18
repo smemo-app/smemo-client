@@ -10,7 +10,7 @@ auf die Audio-Geräte des Hosts haben.
 | Betrieb | Start | Zugang |
 |---|---|---|
 | **Eigenständiges Programm** (empfohlen für Anwender) | Startmenü „Smemo Aufnahme“ bzw. `smemo-recorder` | beim ersten Start eintragen, danach gespeichert |
-| **Im Projekt** (Entwicklung/Debug) | `scripts/gui.cmd` / Launcher im Repo `smemo-server` | `.env` / `SMEMO_API` + `SMEMO_TOKEN` |
+| **Im Projekt** (Entwicklung/Debug) | `scripts/gui.cmd` / Launcher im Repo `smemo-server` | `.env` / `SMEMO_API` + `SMEMO_USER` |
 
 ### Eigenständiges Programm + Installer
 
@@ -39,22 +39,18 @@ neben dem Programm ab. Bau und Automatik (GitHub Actions, Release bei Tag `v*`):
 [`packaging/README.md`](../packaging/README.md).
 
 
-**Erster Start:** Dialog für **Server-Adresse**, **Zugangs-Token** (Pflicht) und –
-optional – **Benutzername + Passwort**, wenn Aufnahmen einem Benutzerkonto
-zugeordnet werden sollen.
+**Erster Start:** Dialog für **Server-Adresse** und **Benutzerkonto**
+(Benutzername + Passwort, optional 2FA).
 
 * Adresse: `http://192.168.1.20:8080` (oder `https://…` hinter Caddy)
-* Zugangs-Token: **immer erforderlich**; steht auf dem Server in der `.env`
-  (`SMEMO_API_TOKEN`)
-* Benutzerkonto (optional): das Passwort wird **nicht** gespeichert – nur die
-  Anmelde-Sitzung (Bearer). Läuft die Sitzung ab, meldet sich das Programm erneut.
+* Benutzerkonto: Anmeldung mit Benutzername und Passwort. Das Passwort wird
+  **nicht** gespeichert – nur die Anmelde-Sitzung (Bearer). Läuft die Sitzung
+  ab, meldet sich das Programm erneut.
 * **2FA-Code** (optional): nur nötig, wenn im Web-Konto unter *Sicherheit* eine
   Zwei-Faktor-Authentifizierung aktiviert wurde. Der 6-stellige Code aus der
   Authenticator-App wird ebenfalls **nicht** gespeichert.
-* **Konto erstellen:** Der Knopf **„Konto erstellen …“** legt mit dem
-  Zugangs-Token ein eigenes Benutzerkonto an (Selbst-Registrierung wie in der
-  Web-App, Rolle `user`). Die Sitzung wird direkt übernommen – Passwort und
-  2FA-Code werden nie gespeichert.
+* **Kein gemeinsamer Zugangs-Token:** Ein solcher Token existiert serverseitig
+  nicht mehr; der Zugang läuft ausschließlich über das Benutzerkonto.
 
 Gespeichert wird in:
 
@@ -64,16 +60,17 @@ Gespeichert wird in:
 | macOS | `~/Library/Application Support/Smemo/recorder.json` |
 | Linux | `~/.config/smemo/recorder.json` (`$XDG_CONFIG_HOME`) |
 
-Überschreiben: `SMEMO_RECORDER_CONFIG=<Pfad>`. Umgebungsvariablen `SMEMO_API` /
-`SMEMO_TOKEN` haben **Vorrang** – so startet der Launcher das Fenster zum Debuggen.
-Änderungen im Fenster über den Knopf **Einstellungen** (oder `smemo-recorder --settings`).
+Überschreiben: `SMEMO_RECORDER_CONFIG=<Pfad>`. Die Umgebungsvariablen `SMEMO_API`
+und `SMEMO_USER` haben **Vorrang** – so startet der Launcher das Fenster zum
+Debuggen. Änderungen im Fenster über den Knopf **Einstellungen** (oder
+`smemo-recorder --settings`).
 
 ## Zugangsdaten und Aufnahmen
 
 **Zugangsdaten getrennt:** `recorder.json` enthält nur Adresse, Benutzername,
-CA-Pfad und die Aufnahme-Verschlüsselung. Der Zugangs-Token und das Anmelde-Token
-liegen in `recorder.secrets` daneben – unter Windows per **DPAPI** geschützt (nur
-das angemeldete Konto kann sie lesen), unter Linux/macOS als Datei mit Rechten
+CA-Pfad und die Aufnahme-Verschlüsselung. Das Anmelde-Token liegt in
+`recorder.secrets` daneben – unter Windows per **DPAPI** geschützt (nur
+das angemeldete Konto kann es lesen), unter Linux/macOS als Datei mit Rechten
 `0600`. Ältere Installationen mit Token im Klartext werden beim Start automatisch
 umgezogen.
 
@@ -96,11 +93,10 @@ Aufnahmen nicht mehr lesbar** – die Datei wie eine Schlüsseldatei behandeln.
 `smemo-client record --encrypt-recordings` / `--no-encrypt-recordings` überstimmt
 die Einstellung für einen Lauf.
 
-> **Benutzerkonten:** Ist auf dem Server `SMEMO_BREAK_GLASS=false` gesetzt
-> (Standard), öffnet der reine Zugangs-Token **keine** Daten mehr – der Client
-> braucht dann zusätzlich Benutzername + Passwort (die Sitzung wird gespeichert).
-> Die Setup-Assistenten setzen `true` nur für lokale Installationen, in denen
-> Client/App den Token als Admin-Zugang nutzen sollen.
+> **Benutzerkonten:** Der Zugriff läuft ausschließlich über ein Benutzerkonto.
+> Ein gemeinsamer Zugangs-/API-Token existiert nicht mehr; ohne gültige Sitzung
+> liefert der Server `401`. Der Client meldet sich deshalb mit Benutzername und
+> Passwort an (die Sitzung wird gespeichert).
 
 Der automatische Backend-Start (Projektordner/Launcher) lässt sich mit
 `SMEMO_ALLOW_BACKEND_AUTOSTART=0` abschalten – sinnvoll, wenn `SMEMO_ROOT` auf
@@ -155,9 +151,7 @@ python -m smemo_client upload C:\pfad\meeting.m4a --title "Kunde XY" --speakers 
 # Ohne Audio-Hardware testen: WAV-Datei "live" einspielen
 python -m smemo_client record --simulate C:\pfad\test.wav --source mic --duration 6
 
-# Konto: registrieren, anmelden (mit 2FA), Status, abmelden
-python -m smemo_client register --api https://smemo.example.org --token <gate> `
-  --username anna --password "Mindestens10Zeichen"
+# Konto: anmelden (mit 2FA), Status, abmelden
 python -m smemo_client login --username anna --password "Mindestens10Zeichen" --totp 123456
 python -m smemo_client whoami
 python -m smemo_client logout
@@ -203,7 +197,7 @@ Mundart-Prompt abgebildet; die erkannte Sprache samt Dialekt-Einschätzung steht
 danach auf der Session-Seite.
 
 Die Projekt-Startskripte (`scripts/gui.cmd`/`scripts/gui.ps1`, `.venv-client`, Backend,
-Token, optionales `proc-tap`) liegen im Repo `smemo-server`. Im eigenständigen
+optionales `proc-tap`) liegen im Repo `smemo-server`. Im eigenständigen
 Betrieb richtet der Installer bzw. der Einstellungsdialog alles ein.
 
 ### Programm-Audio (nur Windows)
@@ -215,15 +209,17 @@ Betrieb richtet der Installer bzw. der Einstellungsdialog alles ein.
 `proc-tap` nutzt WASAPI-Process-Loopback (Windows 10 2004+, 48 kHz/Stereo wird auf
 16 kHz/Mono gewandelt). Fehlt das Paket, blendet die GUI nur die Programm-Auswahl aus.
 
-## Token
+## Anmeldung
 
-Der Token wird per `--token` oder Umgebungsvariable `SMEMO_TOKEN` übergeben:
+Der Client meldet sich mit einem **Benutzerkonto** an (`login` mit Benutzername und
+Passwort, optional 2FA-Code); gespeichert wird nur die Anmelde-Sitzung. Einen
+gemeinsamen Zugangs-Token gibt es nicht mehr:
 
 ```powershell
-$env:SMEMO_TOKEN = "<dein Token>"
+python -m smemo_client login --username anna --password "Mindestens10Zeichen"
 ```
 
-Das **installierte Programm** merkt sich Adresse und Zugang in
+Das **installierte Programm** merkt sich Adresse und Benutzer in
 `recorder.json` (siehe oben); `--config <Pfad>` bzw. `SMEMO_RECORDER_CONFIG`
 wählt eine andere Datei.
 

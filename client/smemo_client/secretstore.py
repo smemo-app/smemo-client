@@ -1,14 +1,14 @@
 """Geschützte Ablage der Zugangsdaten des Aufnahme-Clients.
 
-Der Zugangs-Token und das Anmelde-Sitzungstoken gehören **nicht** im Klartext in
-``recorder.json``. Sie liegen deshalb in einer separaten Datei
-``recorder.secrets`` neben der Konfiguration:
+Das Anmelde-Sitzungstoken gehört **nicht** im Klartext in ``recorder.json``. Es
+liegt deshalb in einer separaten Datei ``recorder.secrets`` neben der
+Konfiguration:
 
 * **Windows:** DPAPI (``CryptProtectData``) – nur das angemeldete Benutzerkonto
   kann die Datei entschlüsseln; kein Zusatzpaket nötig.
 * **Linux/macOS:** separate Datei mit Rechten 0600 (kein Schlüsselbund-Zwang,
   das Programm läuft ohne Systemdienst).
-* **Migration:** ältere Konfigurationen mit ``token``/``session_token`` in
+* **Migration:** ältere Konfigurationen mit ``session_token`` in
   ``recorder.json`` werden beim Laden automatisch in die geschützte Ablage
   verschoben.
 

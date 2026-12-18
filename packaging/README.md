@@ -126,8 +126,8 @@ repo-weit sichtbar – gemeint ist hier die Trennung des Tags/Commits vom Branch
 * `start.ps1`/Backend wird aus der EXE **nicht** gestartet: In einem portablen
   Paket gibt es kein Projekt (`find_project_root()` liefert `None`), außer man
   setzt `SMEMO_ROOT` explizit.
-* Meldung „Backend nicht erreichbar": Server-Adresse/Token prüfen – der Client
-  verbindet sich mit einem **entfernten** Smemo-Server.
+* Meldung „Backend nicht erreichbar": Server-Adresse prüfen und anmelden – der
+  Client verbindet sich mit einem **entfernten** Smemo-Server.
 * Portabel-Modus prüfen: `data/recorder.json` muss beim ersten Speichern
   entstehen; sonst liegt der Ordner an einem nicht beschreibbaren Ort und die
   Daten landen in `%APPDATA%\Smemo` (`~/.config/smemo`).

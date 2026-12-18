@@ -88,7 +88,7 @@ def test_client_takes_ca_bundle_from_environment(
 ) -> None:
     bundle = real_bundle()
     monkeypatch.setenv("SMEMO_CA_BUNDLE", str(bundle))
-    api = SmemoApiClient("https://smemo.local:8443", "token")
+    api = SmemoApiClient("https://smemo.local:8443")
     try:
         assert api.ca_bundle == str(bundle)
         assert isinstance(api._verify, ssl.SSLContext)
@@ -99,7 +99,7 @@ def test_client_takes_ca_bundle_from_environment(
 def test_client_verifies_without_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ohne eigene CA bleibt die Prüfung an (True oder System-Kontext)."""
     monkeypatch.delenv("SMEMO_CA_BUNDLE", raising=False)
-    api = SmemoApiClient("https://smemo.example.org", "token")
+    api = SmemoApiClient("https://smemo.example.org")
     try:
         assert api._verify is True or isinstance(api._verify, ssl.SSLContext)
     finally:
