@@ -2,12 +2,10 @@
 
 Freie Unterhaltung mit dem Modell – getrennt von den Aufnahmen. Links die
 Chat-Liste (neu/löschen), rechts der Verlauf; unten die Eingabe mit Modellwahl,
-Fähigkeiten-Anzeige, umschaltbaren Skills, Anhang und „Denken anzeigen“.
+Fähigkeiten-Anzeige, umschaltbaren Skills und Anhang.
 
 Die Antwort wird **gestreamt**: Die eigene Nachricht erscheint sofort, danach
-„denkt nach …“, dann die Antwort Stück für Stück. Der Denktext von
-Reasoning-Modellen wird mitgespeichert und lässt sich ein-/ausblenden (gilt für
-vergangene und neue Nachrichten).
+„denkt nach …“, dann die Antwort Stück für Stück.
 
 Die Netzwerkaufrufe laufen im Hintergrund-Thread; Tk wird nur im Hauptthread
 angefasst (gleiches Muster wie :mod:`smemo_client.account`).
@@ -117,7 +115,6 @@ class ChatDialog:
         self.messages.pack(fill="both", expand=True, pady=(6, 6))
         self.messages.tag_configure("user", foreground="#1d4ed8")
         self.messages.tag_configure("assistant", foreground="#0f172a")
-        self.messages.tag_configure("thinking", foreground="#64748b")
         self.messages.tag_configure("error", foreground="#b91c1c")
         self.messages.tag_configure("meta", foreground="#64748b")
 
@@ -134,18 +131,11 @@ class ChatDialog:
         self.caps_label = ttk.Label(right, text="", foreground="#64748b")
         self.caps_label.pack(anchor="w", pady=(2, 4))
 
-        # Skills + Denk-Anzeige
+        # Skills
         options_row = ttk.Frame(right)
         options_row.pack(fill="x")
         self.skills_frame = ttk.Labelframe(options_row, text="Skills")
         self.skills_frame.pack(side="left", fill="x", expand=True)
-        self.show_thinking = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            options_row,
-            text="Denken anzeigen",
-            variable=self.show_thinking,
-            command=self._render_transcript,
-        ).pack(side="right", padx=(8, 0))
 
         # Anhänge
         self.pending_label = ttk.Label(right, text="", foreground="#64748b")
@@ -452,9 +442,6 @@ class ChatDialog:
             is_user = str(message.get("role") or "user") == "user"
             name = "Du" if is_user else "Modell"
             tag = "user" if is_user else ("error" if message.get("status") == "failed" else "assistant")
-            if not is_user and message.get("reasoning") and self.show_thinking.get():
-                self.messages.insert(tk.END, "Denken:\n", "meta")
-                self.messages.insert(tk.END, f"{message['reasoning']}\n", "thinking")
             content = str(message.get("content") or "")
             if not is_user and message.get("status") == "streaming" and not content:
                 content = "denkt nach …"
@@ -562,8 +549,6 @@ class ChatDialog:
                 self._user_msg["id"] = str(msg.get("id") or self._user_msg.get("id"))
                 if msg.get("attachments"):
                     self._user_msg["attachments"] = msg["attachments"]
-        elif kind == "thinking" and self._stream is not None:
-            self._stream["reasoning"] = str(self._stream.get("reasoning") or "") + str(event.get("delta") or "")
         elif kind == "content" and self._stream is not None:
             self._stream["content"] = str(self._stream.get("content") or "") + str(event.get("delta") or "")
         elif kind == "done":
