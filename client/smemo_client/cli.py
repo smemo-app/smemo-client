@@ -171,11 +171,6 @@ def build_parser() -> argparse.ArgumentParser:
     login.add_argument(
         "--totp", default=None, help="2FA-Code (6 Stellen, nur bei aktiviertem 2FA)"
     )
-    login.add_argument(
-        "--recovery-code",
-        default=None,
-        help="Wiederherstellungscode (Notfallzugang; Pflicht bei passwortlosen Konten)",
-    )
     _add_auth_args(login)
 
     logout = subparsers.add_parser("logout", help="Benutzer-Sitzung beenden")
@@ -203,19 +198,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     totp_disable.add_argument("--code", default=None, help="2FA-Code (bei aktivem 2FA)")
     _add_auth_args(totp_disable)
-
-    recovery = subparsers.add_parser(
-        "recovery", help="Wiederherstellungscodes (Notfallzugang)"
-    )
-    recovery_sub = recovery.add_subparsers(dest="recovery_command", required=True)
-    recovery_status = recovery_sub.add_parser("status", help="Anzahl verfügbarer Codes")
-    _add_auth_args(recovery_status)
-    recovery_generate = recovery_sub.add_parser(
-        "generate", help="Neue Codes erzeugen (Klartext einmalig ausgeben)"
-    )
-    _add_auth_args(recovery_generate)
-    recovery_clear = recovery_sub.add_parser("clear", help="Alle Codes verwerfen")
-    _add_auth_args(recovery_clear)
 
     password = subparsers.add_parser("password", help="Eigenes Passwort ändern")
     password_sub = password.add_subparsers(dest="password_command", required=True)
@@ -341,8 +323,6 @@ def main(argv: list[str] | None = None) -> int:
         return _handle_whoami(args)
     if args.command == "totp":
         return _handle_totp(args)
-    if args.command == "recovery":
-        return _handle_recovery(args)
     if args.command == "password":
         return _handle_password(args)
     if args.command == "logins":
@@ -428,41 +408,28 @@ def _handle_login(args: argparse.Namespace) -> int:
     except ValueError as exc:
         return _print_error(str(exc))
     try:
-        recovery_code = (getattr(args, "recovery_code", None) or "").strip()
-        if recovery_code:
-            # Notfallzugang: passwortlose Konten brauchen kein Passwort, Konten
-            # mit Passwort geben es zusätzlich an.
-            password = args.password
-            if password is None and sys.stdin.isatty():
-                password = _prompt_password(
-                    "Passwort (nur bei Konten mit Passwort, sonst leer lassen)",
-                )
-            body = api.login_with_recovery(
-                str(args.username), recovery_code, password=password or None
+        password = args.password
+        if password is None:
+            password = _prompt_password()
+        if not password:
+            return _print_error("Bitte das Passwort eingeben.")
+        try:
+            body = api.login(str(args.username), password, totp=args.totp)
+        except SmemoApiError as exc:
+            # Zweiter Faktor fehlt: entweder 2FA-Code oder Hardware-Schlüssel.
+            # Bei aktivem 2FA kann der Code nachgereicht werden – so bleibt der
+            # native Client nutzbar, auch wenn ein Passkey registriert ist.
+            second_factor = (
+                "2FA-Code erforderlich" in str(exc)
+                or "Hardware-Schlüssel" in str(exc)
             )
-        else:
-            password = args.password
-            if password is None:
-                password = _prompt_password()
-            if not password:
-                return _print_error("Bitte das Passwort eingeben.")
-            try:
-                body = api.login(str(args.username), password, totp=args.totp)
-            except SmemoApiError as exc:
-                # Zweiter Faktor fehlt: entweder 2FA-Code oder Hardware-Schlüssel.
-                # Bei aktivem 2FA kann der Code nachgereicht werden – so bleibt der
-                # native Client nutzbar, auch wenn ein Passkey registriert ist.
-                second_factor = (
-                    "2FA-Code erforderlich" in str(exc)
-                    or "Hardware-Schlüssel" in str(exc)
-                )
-                if args.totp is None and second_factor and sys.stdin.isatty():
-                    code = input("2FA-Code (6 Stellen, falls aktiviert – sonst leer): ").strip()
-                    if not code:
-                        raise
-                    body = api.login(str(args.username), password, totp=code)
-                else:
+            if args.totp is None and second_factor and sys.stdin.isatty():
+                code = input("2FA-Code (6 Stellen, falls aktiviert – sonst leer): ").strip()
+                if not code:
                     raise
+                body = api.login(str(args.username), password, totp=code)
+            else:
+                raise
         _save_auth(
             config,
             config_file,
@@ -600,48 +567,6 @@ def _handle_totp(args: argparse.Namespace) -> int:
     finally:
         api.close()
     return _print_error("Unbekannter totp-Befehl.")
-
-
-def _handle_recovery(args: argparse.Namespace) -> int:
-    try:
-        _config, _path, api = _account_client(args)
-    except ValueError as exc:
-        return _print_error(str(exc))
-    command = str(getattr(args, "recovery_command", ""))
-    try:
-        if command == "status":
-            data = api.recovery_status()
-            if args.json:
-                print(json.dumps(data, ensure_ascii=False, indent=2))
-            else:
-                print(
-                    f"Wiederherstellungscodes: {data.get('remaining', 0)} von "
-                    f"{data.get('total', 0)} verfügbar "
-                    f"(Modus: {data.get('auth_mode') or '?'})."
-                )
-            return 0
-        if command == "generate":
-            codes = api.generate_recovery_codes()
-            if args.json:
-                print(json.dumps({"codes": codes}, ensure_ascii=False, indent=2))
-            else:
-                print("Neue Wiederherstellungscodes – nur jetzt sichtbar, sicher aufbewahren:")
-                for code in codes:
-                    print(f"  {code}")
-            return 0
-        if command == "clear":
-            api.delete_recovery_codes()
-            print(
-                json.dumps({"ok": True}, ensure_ascii=False)
-                if args.json
-                else "Wiederherstellungscodes verworfen."
-            )
-            return 0
-    except (SmemoApiError, ValueError) as exc:
-        return _print_error(str(exc))
-    finally:
-        api.close()
-    return _print_error("Unbekannter recovery-Befehl.")
 
 
 def _handle_password(args: argparse.Namespace) -> int:

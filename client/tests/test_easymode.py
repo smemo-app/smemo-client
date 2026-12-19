@@ -17,7 +17,6 @@ from smemo_client.easymode import (  # noqa: E402
     build_selection,
     easy_mode_enabled,
     load_preferences,
-    resolve_defaults,
     save_preferences,
 )
 

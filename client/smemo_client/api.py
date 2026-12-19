@@ -253,14 +253,12 @@ class SmemoApiClient:
         body, session_token = self._post_public(path, payload)
         if not session_token:
             # Neu (Hardware-Schlüssel): Passwort korrekt, aber der zweite Faktor
-            # (WebAuthn/Passkey) fehlt – im Browser abschließen, TOTP nutzen oder
-            # einen Wiederherstellungscode verwenden.
+            # (WebAuthn/Passkey) fehlt – im Browser abschließen oder TOTP nutzen.
             if str((body or {}).get("next") or "") == "webauthn":
                 raise SmemoApiError(
                     "Dieses Konto verlangt einen Hardware-Schlüssel (WebAuthn). "
                     "Bitte im Browser mit Passkey anmelden – oder, falls 2FA aktiv "
-                    "ist, den 2FA-Code mit angeben (--totp) bzw. einen "
-                    "Wiederherstellungscode (--recovery-code) verwenden."
+                    "ist, den 2FA-Code mit angeben (--totp)."
                 )
             raise SmemoApiError("Anmeldung lieferte keine Sitzung (Cookie fehlt).")
         self.session_token = session_token
@@ -278,40 +276,13 @@ class SmemoApiClient:
 
         Hat das Konto einen **Hardware-Schlüssel (WebAuthn)** registriert, kann
         der native Client ihn nicht verwenden. In dem Fall gelingt der Login nur
-        mit **TOTP-Code** (falls 2FA zusätzlich aktiv ist). Ist das Konto
-        **passwortlos**, ist der Passwort-Login gesperrt – dann hilft
-        :meth:`login_with_recovery`.
+        mit **TOTP-Code** (falls 2FA zusätzlich aktiv ist).
         """
         payload = {"username": username, "password": password}
         code = (totp or "").strip()
         if code:
             payload["totp"] = code
         return self._post_session("/api/auth/login", payload)
-
-    def login_with_recovery(
-        self, username: str, code: str, password: str | None = None
-    ) -> dict[str, Any]:
-        """Notfall-Anmeldung mit einem Wiederherstellungscode.
-
-        Passwortlose Konten melden sich allein mit dem Code an. Für Konten mit
-        Passwort ist zusätzlich ``password`` nötig (sonst meldet das Backend
-        ``next: password``).
-        """
-        payload: dict[str, Any] = {"username": username, "code": code}
-        if password:
-            payload["password"] = password
-        body, session_token = self._post_public("/api/auth/login/recovery", payload)
-        if not session_token:
-            if str((body or {}).get("next") or "") == "password":
-                raise SmemoApiError(
-                    "Für dieses Konto ist zusätzlich das Passwort erforderlich."
-                )
-            raise SmemoApiError(
-                "Wiederherstellungscode ungültig oder Konto nicht nutzbar."
-            )
-        self.session_token = session_token
-        self.user = dict(body.get("user") or {})
-        return body
 
     def logout(self) -> None:
         if not self.session_token:
@@ -354,18 +325,6 @@ class SmemoApiClient:
                 "new_password": new_password,
             },
         ).json()
-
-    def recovery_status(self) -> dict[str, Any]:
-        """Status der Wiederherstellungscodes (``remaining``, ``total``, ``auth_mode``)."""
-        return self._request("GET", "/api/auth/recovery").json()
-
-    def generate_recovery_codes(self) -> list[str]:
-        """Neue Wiederherstellungscodes erzeugen (Klartext nur einmalig zurück)."""
-        return list(self._request("POST", "/api/auth/recovery").json().get("codes") or [])
-
-    def delete_recovery_codes(self) -> None:
-        """Alle Wiederherstellungscodes verwerfen."""
-        self._request("DELETE", "/api/auth/recovery")
 
     def disable_passwordless(
         self, new_password: str, *, keep_as_second_factor: bool = True
