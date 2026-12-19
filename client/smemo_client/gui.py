@@ -47,6 +47,11 @@ from .levels import (
     system_key,
 )
 from .applock import load_lock_settings
+from .i18n import (
+    get_language,
+    set_language,
+    tr,
+)
 from .lockdialog import UnlockDialog
 from .onboarding import RecorderSetupDialog
 from .recorder import Recorder, RecordOptions
@@ -58,6 +63,10 @@ from .settings import (
     needs_setup,
     recordings_dir,
     resolve_config,
+)
+from .theme import (
+    normalize_theme,
+    resolve_theme,
 )
 
 POLL_MS = 100
@@ -281,11 +290,16 @@ def _apply_flat_theme(style: ttk.Style, *, dark: bool) -> None:
     )
 
 
-def configure_theme(root: tk.Tk) -> dict[str, str]:
-    """Theme setzen (Sun Valley, sonst eigener Flat-Look) und Farben liefern."""
+def configure_theme(root: tk.Tk, *, mode: str | None = None) -> dict[str, str]:
+    """Theme setzen (Sun Valley, sonst eigener Flat-Look) und Farben liefern.
+
+    ``mode`` ist die Einstellung (``system``/``light``/``dark``). Ohne Angabe
+    gilt ``SMEMO_GUI_THEME`` bzw. das Betriebssystem-Design.
+    """
     style = ttk.Style(root)
-    mode = os.environ.get("SMEMO_GUI_THEME", "").strip().lower() or "light"
-    dark = mode == "dark"
+    preference = normalize_theme(mode if mode is not None else "system")
+    resolved = resolve_theme(preference)
+    dark = resolved == "dark"
     used = "Fallback"
     try:
         import sv_ttk  # type: ignore[import-not-found]
@@ -324,7 +338,8 @@ def configure_theme(root: tk.Tk) -> dict[str, str]:
     except tk.TclError:
         pass
     return {
-        "mode": mode,
+        "mode": resolved,
+        "preference": preference,
         "theme": used,
         "bg": background,
         "card": card,
@@ -445,27 +460,83 @@ class LevelMeter(tk.Canvas):
 
 @dataclass(slots=True)
 class SourceEntry:
-    """Eine hinzugefügte Aufnahmequelle."""
+    """Eine hinzugefügte Aufnahmequelle.
+
+    ``available`` ist bei Programmen relevant: ein gespeichertes Programm, das
+    gerade nicht läuft, bleibt in der Liste – nur als „nicht verfügbar“ markiert.
+    """
 
     kind: str
     device_id: str | None
     name: str
+    available: bool = True
+    #: Programmname (EXE) zur stabilen Wiedererkennung – nur für ``kind="app"``.
+    app_name: str = ""
 
     @property
     def key(self) -> str:
+        """Stabile Kennung der Zeile.
+
+        Programme werden über ihren Programmnamen (EXE) erkannt – **nicht** über
+        den Fenstertitel, der sich während der Laufzeit ändert.
+        """
         if self.kind == "mic":
             return mic_key(self.device_id)
         if self.kind == "system":
             return system_key(self.device_id)
-        return app_key(self.device_id)
+        return f"app:exe:{(self.app_name or self.name).lower()}"
+
+    @property
+    def meter_key(self) -> str | None:
+        """Schlüssel der Pegelmessung (Programme ohne PID haben keinen)."""
+        if self.kind == "mic":
+            return mic_key(self.device_id)
+        if self.kind == "system":
+            return system_key(self.device_id)
+        return app_key(self.device_id) if self.device_id else None
 
     @property
     def kind_label(self) -> str:
-        return KIND_LABELS.get(self.kind, self.kind.upper())
+        return tr(KIND_LABELS.get(self.kind, self.kind.upper()))
 
     @property
     def kind_color(self) -> str:
         return KIND_COLORS.get(self.kind, "#64748b")
+
+    def as_dict(self) -> dict[str, Any]:
+        """Speicherbare Fassung (ohne flüchtige PID)."""
+        return {
+            "kind": self.kind,
+            "device_id": self.device_id,
+            "name": self.name,
+            "app_name": self.app_name,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "SourceEntry | None":
+        if not isinstance(raw, dict):
+            return None
+        kind = str(raw.get("kind") or "")
+        if kind not in KIND_LABELS:
+            return None
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            return None
+        device = raw.get("device_id")
+        device_id = None if device in (None, "", "null") else str(device)
+        app_name = str(raw.get("app_name") or "").strip()
+        # Programme werden ohne PID geladen (wird beim Aktualisieren gesucht).
+        available = True
+        if kind == "app":
+            device_id = None
+            available = False
+        return cls(
+            kind=kind,
+            device_id=device_id,
+            name=name,
+            available=available,
+            app_name=app_name,
+        )
 
 
 class SourceRow:
@@ -491,15 +562,22 @@ class SourceRow:
             foreground=entry.kind_color,
             font=("Segoe UI Semibold", 8),
         ).pack(side="left")
-        name = entry.name if len(entry.name) <= 46 else entry.name[:43] + "…"
-        tk.Label(
+        self.name_label = tk.Label(
             self.frame,
-            text=name,
             anchor="w",
             background=colors["card"],
             foreground=colors["fg"],
             font=("Segoe UI", 10),
-        ).pack(side="left", fill="x", expand=True)
+        )
+        self.name_label.pack(side="left", fill="x", expand=True)
+        self.state_label = tk.Label(
+            self.frame,
+            anchor="w",
+            background=colors["card"],
+            foreground=colors["warn"],
+            font=("Segoe UI Semibold", 8),
+        )
+        self.state_label.pack(side="left", padx=(6, 0))
         self.meter = LevelMeter(
             self.frame,
             background=colors["card"],
@@ -521,6 +599,22 @@ class SourceRow:
         ttk.Button(self.frame, text="✕", width=3, command=lambda: on_remove(entry.key)).pack(
             side="right", padx=(6, 0)
         )
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Name und Verfügbarkeit aus dem (ggf. geänderten) Eintrag zeichnen."""
+        entry = self.entry
+        display = tr(entry.name)
+        name = display if len(display) <= 46 else display[:43] + "…"
+        available = entry.available
+        self.name_label.configure(
+            text=name,
+            foreground=self._colors["fg"] if available else self._colors["muted"],
+        )
+        if available:
+            self.state_label.configure(text="")
+        else:
+            self.state_label.configure(text="(" + tr("nicht verfügbar") + ")")
 
     def set_level(self, rms: float) -> None:
         self.meter.set_level(rms)
@@ -549,14 +643,6 @@ class SmemoGui:
         config_file: Path | None = None,
     ) -> None:
         self.root = root
-        self.colors = configure_theme(root)
-        self.root.title("Smemo Aufnahme")
-        self.root.geometry("1060x800")
-        self.root.minsize(960, 700)
-        # Tkinter schluckt Fehler in Callbacks (unter pythonw unsichtbar) – sichtbar
-        # machen, damit die Oberfläche nie stillschweigend "einfriert".
-        self.root.report_callback_exception = self._report_callback_error
-
         # Zugang: Umgebungsvariablen (Launcher/Debug) vor Benutzer-Konfiguration.
         self.config_file = Path(config_file) if config_file else config_path()
         self.config = config or resolve_config(self.config_file)
@@ -571,6 +657,17 @@ class SmemoGui:
             pass
         self._prefs_path = preferences_path(self.data_root)
         self._preferences = load_preferences(self._prefs_path)
+
+        # Sprache/Design aus den Einstellungen (Design: System/hell/dunkel).
+        self._language_pref = set_language(self._preferences.get("language", "de"))
+        self._theme_pref = normalize_theme(self._preferences.get("theme", "system"))
+        self.colors = configure_theme(root, mode=self._theme_pref)
+        self.root.title(tr("Smemo Aufnahme"))
+        self.root.geometry("1060x800")
+        self.root.minsize(960, 700)
+        # Tkinter schluckt Fehler in Callbacks (unter pythonw unsichtbar) – sichtbar
+        # machen, damit die Oberfläche nie stillschweigend "einfriert".
+        self.root.report_callback_exception = self._report_callback_error
 
         env_settings = read_env_file(self.project_root / ".env") if self.project_root else {}
         port = env_settings.get("SMEMO_PORT", "").strip() or "8080"
@@ -587,8 +684,12 @@ class SmemoGui:
         self._mic_options: list[tuple[str | None, str]] = []
         self._system_options: list[tuple[str | None, str]] = []
         self._app_options: list[tuple[str, str]] = []
+        #: PID -> Programmname (EXE), um Anwendungen wiederzuerkennen.
+        self._app_exe: dict[str, str] = {}
         self._entries: dict[str, SourceEntry] = {}
         self._rows: dict[str, SourceRow] = {}
+        # Pegel-Schlüssel -> Zeilenkennung (Programme: PID -> Name-Kennung).
+        self._meter_rows: dict[str, str] = {}
         self._combos: dict[str, ttk.Combobox] = {}
         self._add_buttons: dict[str, ttk.Button] = {}
         self._monitor: LevelMonitor | None = None
@@ -605,6 +706,11 @@ class SmemoGui:
         self._record_started = 0.0
         self._paused_total = 0.0
         self._paused_at: float | None = None
+        # Während der Aufnahme sind Titel/Sprache/Sprecher nicht änderbar.
+        self._recording_fields: list[tk.Widget] = []
+        self._appearance_pending = False
+        # Protokoll standardmäßig eingeklappt (aufklappbar).
+        self._log_collapsed = bool(self._preferences.get("log_collapsed", True))
         # Einfach-Modus (Standard an): nur Mikrofon und Systemton stumm schaltbar.
         self.easy_var = tk.BooleanVar(value=easy_mode_enabled(self._preferences))
         self.easy_mic_muted = tk.BooleanVar(
@@ -617,15 +723,27 @@ class SmemoGui:
             value=bool(self._preferences.get("system_muted", False))
         )
         self._easy_rows: dict[str, dict[str, Any]] = {}
+        # Gespeicherte Quellen VOR dem Aufbau sichern: ``_build_ui`` schreibt die
+        # Einstellungen neu (ohne Quellen) – danach wären sie verloren.
+        self._pending_sources = list(self._preferences.get("sources") or [])
 
         self._build_ui()
+        self._restore_sources()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_job = self.root.after(POLL_MS, self._poll)
-        self._log(f"Ablage: {self.data_root}")
-        self._log(f"Backend-Ziel: {self.api_url}")
+        self._log(tr("Ablage: {path}").format(path=self.data_root))
+        self._log(tr("Backend-Ziel: {url}").format(url=self.api_url))
         if self.session_token:
-            self._log(f"Anmeldung: Benutzerkonto {self.config.username or ''}".rstrip())
-        self._log(f"Design: {self.colors['theme']} ({self.colors['mode']})")
+            self._log(
+                tr("Anmeldung: Benutzerkonto {user}").format(
+                    user=self.config.username or ""
+                ).rstrip()
+            )
+        self._log(
+            tr("Design: {theme} ({mode})").format(
+                theme=self.colors["theme"], mode=self.colors["mode"]
+            )
+        )
         self._start_thread(self._connect_worker)
         self._start_thread(self._devices_worker)
         self._start_thread(self._apps_worker)
@@ -643,38 +761,41 @@ class SmemoGui:
     def _build_ui(self) -> None:
         wrap = tk.Frame(self.root, background=self.colors["bg"])
         wrap.pack(fill="both", expand=True, padx=18, pady=14)
+        self._wrap = wrap
 
         header = tk.Frame(wrap, background=self.colors["bg"])
         header.pack(fill="x")
         tk.Label(
             header,
-            text="Smemo Aufnahme",
+            text=tr("Smemo Aufnahme"),
             background=self.colors["bg"],
             foreground=self.colors["fg"],
             font=("Segoe UI Semibold", 18),
         ).pack(side="left")
         self.connect_label = tk.Label(
             header,
-            text="● verbinde …",
+            text=tr("● verbinde …"),
             background=self.colors["bg"],
             foreground=self.colors["warn"],
             font=("Segoe UI", 10),
         )
         self.connect_label.pack(side="left", padx=(14, 0), pady=(6, 0))
         self.browser_button = ttk.Button(
-            header, text="Ergebnisse", command=self._open_session, state="disabled"
+            header, text=tr("Ergebnisse"), command=self._open_session, state="disabled"
         )
         self.browser_button.pack(side="right", padx=(6, 0))
-        ttk.Button(header, text="Neu verbinden", command=self._reconnect).pack(side="right")
-        ttk.Button(header, text="Einstellungen", command=self._open_settings).pack(
+        ttk.Button(header, text=tr("Neu verbinden"), command=self._reconnect).pack(
+            side="right"
+        )
+        ttk.Button(header, text=tr("Einstellungen"), command=self._open_settings).pack(
             side="right", padx=(0, 6)
         )
         self.lock_button = ttk.Button(
-            header, text="Sperren", command=self._lock_now
+            header, text=tr("Sperren"), command=self._lock_now
         )
         self.lock_button.pack(side="right", padx=(0, 6))
         ttk.Button(
-            header, text="Konto (online)", command=self._open_account_online
+            header, text=tr("Konto (online)"), command=self._open_account_online
         ).pack(side="right", padx=(0, 6))
 
         sources_card = self._card(wrap)
@@ -686,34 +807,34 @@ class SmemoGui:
         title_row.pack(fill="x")
         tk.Label(
             title_row,
-            text="AUFNAHME-QUELLEN",
+            text=tr("AUFNAHME-QUELLEN"),
             background=self.colors["card"],
             foreground=self.colors["muted"],
             font=("Segoe UI Semibold", 9),
         ).pack(side="left")
         ttk.Checkbutton(
             title_row,
-            text="Einfacher Modus",
+            text=tr("Einfacher Modus"),
             variable=self.easy_var,
             style="Card.TCheckbutton",
             command=self._apply_mode_layout,
         ).pack(side="left", padx=(14, 0))
-        ttk.Button(title_row, text="Apps ↻", width=8, command=self._refresh_apps).pack(
+        ttk.Button(title_row, text=tr("Apps ↻"), width=8, command=self._refresh_apps).pack(
             side="right"
         )
         ttk.Button(
-            title_row, text="Geräte ↻", width=10, command=self._refresh_devices
+            title_row, text=tr("Geräte ↻"), width=10, command=self._refresh_devices
         ).pack(side="right", padx=(0, 6))
 
         self._easy_frame = tk.Frame(inner, background=self.colors["card"])
         self._build_easy_panel(self._easy_frame)
 
         self._advanced_frame = tk.Frame(inner, background=self.colors["card"])
-        self._build_picker(self._advanced_frame, "mic", "Mikrofon")
-        self._build_picker(self._advanced_frame, "system", "Ausgang")
-        self._build_picker(self._advanced_frame, "app", "Programm")
+        self._build_picker(self._advanced_frame, "mic", tr("Mikrofon"))
+        self._build_picker(self._advanced_frame, "system", tr("Ausgang"))
+        self._build_picker(self._advanced_frame, "app", tr("Programm"))
 
-        self._default_hint = (
+        self._default_hint = tr(
             "Ausgang = alles, was ein Ausgabegerät abspielt (Windows-Loopback). "
             "Programm = nur der Ton einer Anwendung (z. B. Teams). "
             "Mikrofon und System/Programm bleiben getrennte Spuren."
@@ -738,7 +859,9 @@ class SmemoGui:
         self.source_list.pack(fill="x", pady=(6, 0))
         self.empty_hint = tk.Label(
             self.source_list,
-            text="Noch keine Quelle hinzugefügt – oben auswählen und „Hinzufügen“ klicken.",
+            text=tr(
+                "Noch keine Quelle hinzugefügt – oben auswählen und „Hinzufügen“ klicken."
+            ),
             background=self.colors["card"],
             foreground=self.colors["muted"],
             font=("Segoe UI", 9),
@@ -751,8 +874,11 @@ class SmemoGui:
         self._apply_mode_layout()
         self._update_lock_button()
         # Aktivität für die automatische Sperre mitzählen (Tastatur, Klicks, Maus).
-        for sequence in ("<Any-KeyPress>", "<Any-ButtonPress>", "<Motion>"):
-            self.root.bind_all(sequence, self._note_activity, add="+")
+        # Nur einmal binden: ein Neuaufbau (Sprache/Design) darf sie nicht häufen.
+        if not getattr(self, "_activity_bound", False):
+            for sequence in ("<Any-KeyPress>", "<Any-ButtonPress>", "<Motion>"):
+                self.root.bind_all(sequence, self._note_activity, add="+")
+            self._activity_bound = True
 
     def _build_picker(self, parent: tk.Widget, kind: str, label: str) -> None:
         row = tk.Frame(parent, background=self.colors["card"])
@@ -770,7 +896,7 @@ class SmemoGui:
         combo.pack(side="left", fill="x", expand=True, padx=(4, 10))
         button = ttk.Button(
             row,
-            text="Hinzufügen",
+            text=tr("Hinzufügen"),
             width=12,
             command=lambda: self._add_source(kind),
         )
@@ -788,7 +914,7 @@ class SmemoGui:
         header.pack(fill="x", pady=(10, 10))
         tk.Label(
             header,
-            text=(
+            text=tr(
                 "Alles ist vorbereitet: Standard-Mikrofon und Standard-Ausgang sind "
                 "automatisch gewählt. Nur Häkchen setzen, was NICHT aufgenommen werden "
                 "soll – dann „Aufnahme starten“."
@@ -802,13 +928,13 @@ class SmemoGui:
         ).pack(side="left", fill="x", expand=True)
         ttk.Button(
             header,
-            text="Geräte prüfen",
+            text=tr("Geräte prüfen"),
             width=14,
             command=self._refresh_devices,
         ).pack(side="right", padx=(10, 0))
         for key, title, muted_var in (
-            ("mic", "Mikrofon", self.easy_mic_muted),
-            ("system", "Systemton", self.easy_system_muted),
+            ("mic", tr("Mikrofon"), self.easy_mic_muted),
+            ("system", tr("Systemton"), self.easy_system_muted),
         ):
             row = tk.Frame(parent, background=colors["card"])
             row.pack(fill="x", pady=4)
@@ -823,7 +949,7 @@ class SmemoGui:
             ).pack(side="left")
             label = tk.Label(
                 row,
-                text="wird ermittelt …",
+                text=tr("wird ermittelt …"),
                 anchor="w",
                 background=colors["card"],
                 foreground=colors["muted"],
@@ -850,7 +976,7 @@ class SmemoGui:
             level.pack(side="left")
             check = ttk.Checkbutton(
                 row,
-                text="nicht aufnehmen",
+                text=tr("nicht aufnehmen"),
                 variable=muted_var,
                 style="Card.TCheckbutton",
                 command=self._on_easy_mute_changed,
@@ -879,7 +1005,8 @@ class SmemoGui:
                 continue
             base = str(row.get("base") or row["label"].cget("text"))
             row["label"].configure(
-                text=base + ("   (stumm – wird nicht aufgenommen)" if muted.get() else "")
+                text=tr(base)
+                + (tr("   (stumm – wird nicht aufgenommen)") if muted.get() else "")
             )
 
     def _apply_mode_layout(self) -> None:
@@ -895,13 +1022,53 @@ class SmemoGui:
         self._schedule_preview()
 
     def _save_preferences(self) -> None:
-        values = {
-            "easy_mode": bool(self.easy_var.get()),
-            "mic_muted": bool(self.easy_mic_muted.get()),
-            "system_muted": bool(self.easy_system_muted.get()),
-        }
+        """Einstellungen schreiben (Einfach-Modus, Sprache, Design, Quellen …).
+
+        Der bestehende Inhalt der Datei wird ergänzt, nicht ersetzt: Sprache und
+        Design legt der Einstellungen-Dialog fest, alles andere diese Methode.
+        """
+        values = dict(self._preferences)
+        values.update(
+            {
+                "easy_mode": bool(self.easy_var.get()),
+                "mic_muted": bool(self.easy_mic_muted.get()),
+                "system_muted": bool(self.easy_system_muted.get()),
+                "language": self._language_pref,
+                "theme": self._theme_pref,
+                "sources": [item.as_dict() for item in self._entries.values()],
+                "log_collapsed": bool(self._log_collapsed),
+            }
+        )
         self._preferences = values
         save_preferences(self._prefs_path, values)
+
+    # -- gespeicherte Quellen ------------------------------------------------
+    def _restore_sources(self) -> None:
+        """Zuletzt gewählte Quellen wiederherstellen (auch „nicht verfügbar“)."""
+        for raw in self._pending_sources:
+            entry = SourceEntry.from_dict(raw)
+            if entry is None or entry.key in self._entries:
+                continue
+            self._entries[entry.key] = entry
+            self._rows[entry.key] = SourceRow(
+                self.source_list, entry, self.colors, self._remove_source
+            )
+        if self._entries:
+            self._rebuild_meter_rows()
+            self._refresh_sources_ui()
+            self._log(
+                tr("Aufnahme-Quellen: {sources}").format(
+                    sources=", ".join(tr(item.name) for item in self._entries.values())
+                )
+            )
+
+    def _rebuild_meter_rows(self) -> None:
+        """Zuordnung Pegel-Schlüssel -> Zeilenkennung neu aufbauen."""
+        self._meter_rows = {}
+        for key, entry in self._entries.items():
+            meter = entry.meter_key
+            if meter:
+                self._meter_rows[meter] = key
 
     def _easy_selection(self) -> EasySelection:
         """Was der Einfach-Modus aufnehmen würde (leer = alles stumm)."""
@@ -928,13 +1095,13 @@ class SmemoGui:
             )
         self._update_mute_labels()
         for note in defaults.notes:
-            self._log(f"Einfach-Modus: {note}")
+            self._log(tr("Einfach-Modus: {note}").format(note=tr(note)))
         if self.easy_var.get():
             self._log(
-                "Einfach-Modus aktiv: Mikrofon "
-                + ("stumm" if self.easy_mic_muted.get() else "an")
-                + ", Systemton "
-                + ("stumm" if self.easy_system_muted.get() else "an")
+                tr("Einfach-Modus aktiv: Mikrofon {mic}, Systemton {system}").format(
+                    mic=tr("stumm") if self.easy_mic_muted.get() else tr("an"),
+                    system=tr("stumm") if self.easy_system_muted.get() else tr("an"),
+                )
             )
         self._sync_buttons()
         self._schedule_preview()
@@ -963,7 +1130,7 @@ class SmemoGui:
         self._set_easy_defaults(defaults)
         if changed:
             self._log(
-                "Einfach-Modus: Windows-Standard geändert – neue Geräte übernommen."
+                tr("Einfach-Modus: Windows-Standard geändert – neue Geräte übernommen.")
             )
         return changed
 
@@ -977,7 +1144,11 @@ class SmemoGui:
         try:
             fresh = resolve_defaults()
         except Exception as exc:  # noqa: BLE001 - Anzeige bleibt bestehen
-            self._log(f"Einfach-Modus: Geräteprüfung fehlgeschlagen ({exc})")
+            self._log(
+                tr("Einfach-Modus: Geräteprüfung fehlgeschlagen ({error})").format(
+                    error=exc
+                )
+            )
             return False
         return self._apply_easy_defaults(fresh)
 
@@ -1007,12 +1178,13 @@ class SmemoGui:
             mic_id = defaults.microphone.id if defaults.microphone else None
             system_id = defaults.system.id if defaults.system else None
             return [
-                MeterSource("mic", mic_id, "Mikrofon"),
-                MeterSource("system", system_id, "Systemton"),
+                MeterSource("mic", mic_id, tr("Mikrofon")),
+                MeterSource("system", system_id, tr("Systemton")),
             ]
         return [
-            MeterSource(item.kind, item.device_id, item.name)
+            MeterSource(item.kind, item.device_id, tr(item.name))
             for item in self._entries.values()
+            if item.available and item.meter_key
         ]
 
     def _build_options(self, parent: tk.Widget) -> None:
@@ -1022,7 +1194,7 @@ class SmemoGui:
         inner.pack(fill="x", padx=16, pady=(10, 12))
         tk.Label(
             inner,
-            text="OPTIONEN",
+            text=tr("OPTIONEN"),
             background=self.colors["card"],
             foreground=self.colors["muted"],
             font=("Segoe UI Semibold", 9),
@@ -1040,28 +1212,33 @@ class SmemoGui:
                 font=("Segoe UI", 10),
             ).pack(side="left", padx=(0, 4))
 
-        field_label("Titel")
-        self.title_var = tk.StringVar(value="Aufnahme " + time.strftime("%Y-%m-%d %H:%M"))
-        ttk.Entry(row, textvariable=self.title_var, width=24).pack(side="left", padx=(0, 12))
+        field_label(tr("Titel"))
+        self.title_var = tk.StringVar(
+            value=tr("Aufnahme") + " " + time.strftime("%Y-%m-%d %H:%M")
+        )
+        self.title_entry = ttk.Entry(row, textvariable=self.title_var, width=24)
+        self.title_entry.pack(side="left", padx=(0, 12))
 
-        field_label("Sprache")
+        field_label(tr("Sprache"))
         self.language_var = tk.StringVar(value=LANGUAGE_LABELS[0])
-        ttk.Combobox(
+        self.language_combo = ttk.Combobox(
             row,
             textvariable=self.language_var,
             values=LANGUAGE_LABELS,
             state="readonly",
             width=24,
-        ).pack(side="left", padx=(0, 12))
-
-        field_label("Sprecher")
-        self.speakers_var = tk.IntVar(value=0)
-        ttk.Spinbox(row, from_=0, to=20, textvariable=self.speakers_var, width=4).pack(
-            side="left", padx=(0, 4)
         )
+        self.language_combo.pack(side="left", padx=(0, 12))
+
+        field_label(tr("Sprecher"))
+        self.speakers_var = tk.IntVar(value=0)
+        self.speakers_spin = ttk.Spinbox(
+            row, from_=0, to=20, textvariable=self.speakers_var, width=4
+        )
+        self.speakers_spin.pack(side="left", padx=(0, 4))
         tk.Label(
             row,
-            text="(0 = automatisch)",
+            text=tr("(0 = automatisch)"),
             background=self.colors["card"],
             foreground=self.colors["muted"],
             font=("Segoe UI", 9),
@@ -1070,25 +1247,27 @@ class SmemoGui:
         self.live_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             row,
-            text="Live-Vorschau",
+            text=tr("Live-Vorschau"),
             variable=self.live_var,
             style="Card.TCheckbutton",
         ).pack(side="left", padx=(0, 10))
         self.preview_var = tk.BooleanVar(value=self._preview_enabled)
         ttk.Checkbutton(
             row,
-            text="Pegel-Vorschau",
+            text=tr("Pegel-Vorschau"),
             variable=self.preview_var,
             style="Card.TCheckbutton",
             command=self._schedule_preview,
         ).pack(side="left")
+        # Titel, Sprache und Sprecher sind während einer Aufnahme gesperrt.
+        self._recording_fields = [self.title_entry, self.language_combo, self.speakers_spin]
 
     def _build_controls(self, parent: tk.Widget) -> None:
         row = tk.Frame(parent, background=self.colors["bg"])
         row.pack(fill="x", pady=(14, 0))
         self.start_button = ttk.Button(
             row,
-            text="● Aufnahme starten",
+            text=tr("● Aufnahme starten"),
             style="Accent.TButton",
             command=self._start_recording,
         )
@@ -1098,7 +1277,7 @@ class SmemoGui:
         )
         self.pause_button.pack(side="left", padx=8)
         self.stop_button = ttk.Button(
-            row, text="■ Stoppen", command=self._stop_recording, state="disabled"
+            row, text=tr("■ Stoppen"), command=self._stop_recording, state="disabled"
         )
         self.stop_button.pack(side="left")
         self.timer_label = tk.Label(
@@ -1111,7 +1290,7 @@ class SmemoGui:
         self.timer_label.pack(side="left", padx=20)
         self.state_label = tk.Label(
             row,
-            text="bereit",
+            text=tr("bereit"),
             background=self.colors["bg"],
             foreground=self.colors["muted"],
             font=("Segoe UI", 10),
@@ -1119,10 +1298,24 @@ class SmemoGui:
         self.state_label.pack(side="left")
 
     def _build_log(self, parent: tk.Widget) -> None:
+        """Protokoll – standardmäßig eingeklappt, per Knopf aufklappbar."""
         card = self._card(parent)
         card.pack(fill="both", expand=True, pady=(12, 0))
-        inner = tk.Frame(card, background=self.colors["card"])
-        inner.pack(fill="both", expand=True, padx=10, pady=10)
+        self._log_card = card
+        header = tk.Frame(card, background=self.colors["card"])
+        header.pack(fill="x", padx=10, pady=(8, 0))
+        tk.Label(
+            header,
+            text=tr("PROTOKOLL"),
+            background=self.colors["card"],
+            foreground=self.colors["muted"],
+            font=("Segoe UI Semibold", 9),
+        ).pack(side="left")
+        self.log_toggle = ttk.Button(header, width=18, command=self._toggle_log)
+        self.log_toggle.pack(side="right")
+        self._log_body = tk.Frame(card, background=self.colors["card"])
+        inner = tk.Frame(self._log_body, background=self.colors["card"])
+        inner.pack(fill="both", expand=True, padx=10, pady=(6, 10))
         self.log_widget = tk.Text(
             inner,
             height=8,
@@ -1139,17 +1332,35 @@ class SmemoGui:
         self.log_widget.configure(yscrollcommand=scrollbar.set, state="disabled")
         scrollbar.pack(side="right", fill="y")
         self.log_widget.pack(side="left", fill="both", expand=True)
+        self._apply_log_state()
+
+    def _toggle_log(self) -> None:
+        self._log_collapsed = not self._log_collapsed
+        self._apply_log_state()
+        self._save_preferences()
+
+    def _apply_log_state(self) -> None:
+        if self._log_collapsed:
+            self._log_body.pack_forget()
+            self._log_card.pack_configure(fill="x", expand=False)
+            self.log_toggle.configure(text=tr("Protokoll anzeigen"))
+        else:
+            self._log_body.pack(fill="both", expand=True)
+            self._log_card.pack_configure(fill="both", expand=True)
+            self.log_toggle.configure(text=tr("Protokoll ausblenden"))
 
     # -- Geräte, Apps und Quellen --------------------------------------------
     def _refresh_devices(self) -> None:
-        self._log("Frage Audio-Geräte ab …")
+        self._log(tr("Frage Audio-Geräte ab …"))
         self._start_thread(self._devices_worker)
 
     def _devices_worker(self) -> None:
         try:
             info = describe_backends()
         except Exception as exc:  # noqa: BLE001 - Diagnose darf die GUI nicht beenden
-            self._post("log", f"Geräteabfrage fehlgeschlagen: {exc}")
+            self._post(
+                "log", tr("Geräteabfrage fehlgeschlagen: {error}").format(error=exc)
+            )
             return
         soundcard = info.get("soundcard") or {}
         devices = list(soundcard.get("devices") or [])
@@ -1163,7 +1374,9 @@ class SmemoGui:
             defaults = resolve_defaults()
         except Exception as exc:  # noqa: BLE001 - Einfach-Modus bleibt nutzbar
             defaults = EasyDefaults(
-                notes=(f"Standardgeräte nicht ermittelbar ({exc}) – Systemvorgabe wird genutzt.",)
+                notes=(
+                    f"Standardgeräte nicht ermittelbar ({exc}) – Systemvorgabe wird genutzt.",
+                )
             )
         self._post("easy-defaults", defaults)
 
@@ -1176,20 +1389,23 @@ class SmemoGui:
         ]
         mic_combo = self._combos["mic"]
         system_combo = self._combos["system"]
-        mic_combo.configure(values=[label for _id, label in self._mic_options])
-        system_combo.configure(values=[label for _id, label in self._system_options])
+        mic_combo.configure(values=[tr(label) for _id, label in self._mic_options])
+        system_combo.configure(values=[tr(label) for _id, label in self._system_options])
         if not mic_combo.get():
             mic_combo.current(0)
         if not system_combo.get():
             system_combo.current(0)
         self._log(
-            f"Geräte: {len(self._mic_options) - 1} Mikrofone, "
-            f"{len(self._system_options) - 1} Ausgänge/Loopback"
+            tr("Geräte: {mic} Mikrofone, {system} Ausgänge/Loopback").format(
+                mic=len(self._mic_options) - 1,
+                system=len(self._system_options) - 1,
+            )
             + (f" ({detail})" if detail else "")
         )
+        self._reconcile_sources()
 
     def _refresh_apps(self) -> None:
-        self._log("Suche Anwendungen für Prozess-Audio …")
+        self._log(tr("Suche Anwendungen für Prozess-Audio …"))
         self._start_thread(self._apps_worker)
 
     def _apps_worker(self) -> None:
@@ -1200,9 +1416,18 @@ class SmemoGui:
         try:
             processes = list_apps()
         except Exception as exc:  # noqa: BLE001 - Fehler in der Oberfläche zeigen
-            self._post("apps", (False, f"Anwendungen konnten nicht gelesen werden: {exc}", []))
+            self._post(
+                "apps",
+                (
+                    False,
+                    tr("Anwendungen konnten nicht gelesen werden: {error}").format(
+                        error=exc
+                    ),
+                    [],
+                ),
+            )
             return
-        entries = [(str(item.pid), item.label) for item in processes]
+        entries = [(str(item.pid), item.label, item.name) for item in processes]
         self._post("apps", (True, detail, entries))
 
     def _apply_apps(self, available: bool, detail: str, entries: list[Any]) -> None:
@@ -1210,23 +1435,74 @@ class SmemoGui:
         button = self._add_buttons["app"]
         if not available:
             self._app_options = []
+            self._app_exe = {}
             combo.configure(state="disabled", values=[])
             button.configure(state="disabled")
             self.hint_label.configure(
-                text=(
-                    "Programm-Audio ist nicht verfügbar: "
-                    f"{detail} Ausgänge und Mikrofon funktionieren normal."
-                )
+                text=tr(
+                    "Programm-Audio ist nicht verfügbar: {detail} "
+                    "Ausgänge und Mikrofon funktionieren normal."
+                ).format(detail=detail)
             )
-            self._log(f"Programm-Audio nicht verfügbar: {detail}")
+            self._log(
+                tr("Programm-Audio nicht verfügbar: {detail}").format(detail=detail)
+            )
+            self._reconcile_sources()
             return
-        self._app_options = [(str(pid), str(label)) for pid, label in entries]
+        options: list[tuple[str, str]] = []
+        self._app_exe = {}
+        for item in entries:
+            pid, label = str(item[0]), str(item[1])
+            exe = str(item[2]) if len(item) > 2 else ""
+            options.append((pid, label))
+            if exe:
+                self._app_exe[pid] = exe
+        self._app_options = options
         combo.configure(state="readonly", values=[label for _pid, label in self._app_options])
         button.configure(state="normal")
         self.hint_label.configure(text=self._default_hint)
         if self._app_options and not combo.get():
             combo.current(0)
-        self._log(f"Programme: {len(self._app_options)} Anwendungen ({detail})")
+        self._log(
+            tr("Programme: {count} Anwendungen ({detail})").format(
+                count=len(self._app_options), detail=detail
+            )
+        )
+        self._reconcile_sources()
+
+    def _reconcile_sources(self) -> None:
+        """Verfügbarkeit aller Zeilen prüfen und Programme neu zuordnen.
+
+        Gemerkt wird eine Anwendung über ihren Programmnamen (EXE): so findet die
+        Zeile die laufende Anwendung nach einem Neustart wieder – und meldet
+        andernfalls „nicht verfügbar“.
+        """
+        mic_ids = {device for device, _label in self._mic_options if device}
+        system_ids = {device for device, _label in self._system_options if device}
+        app_by_exe = {exe.lower(): pid for pid, exe in self._app_exe.items()}
+        app_label = {pid: label for pid, label in self._app_options}
+        for entry in self._entries.values():
+            if entry.kind == "mic":
+                entry.available = entry.device_id is None or entry.device_id in mic_ids
+            elif entry.kind == "system":
+                entry.available = (
+                    entry.device_id is None or entry.device_id in system_ids
+                )
+            else:
+                pid = app_by_exe.get((entry.app_name or "").lower())
+                if pid:
+                    entry.device_id = pid
+                    entry.available = True
+                    if app_label.get(pid):
+                        entry.name = app_label[pid]
+                else:
+                    entry.device_id = None
+                    entry.available = False
+            row = self._rows.get(entry.key)
+            if row is not None:
+                row.refresh()
+        self._rebuild_meter_rows()
+        self._refresh_sources_ui()
 
     def _add_source(self, kind: str) -> None:
         combo = self._combos[kind]
@@ -1238,17 +1514,20 @@ class SmemoGui:
             options = self._app_options
         index = combo.current()
         if index < 0 or index >= len(options):
-            self._log("Bitte zuerst einen Eintrag auswählen (ggf. Liste aktualisieren).")
+            self._log(tr("Bitte zuerst einen Eintrag auswählen (ggf. Liste aktualisieren)."))
             return
         device_id, label = options[index]
         entry = SourceEntry(kind=kind, device_id=device_id, name=label)
+        if kind == "app":
+            entry.app_name = self._app_exe.get(str(device_id), "")
         if entry.key in self._entries:
-            self._log(f"„{label}“ ist bereits hinzugefügt.")
+            self._log(tr("„{name}“ ist bereits hinzugefügt.").format(name=tr(label)))
             return
         self._entries[entry.key] = entry
         self._rows[entry.key] = SourceRow(
             self.source_list, entry, self.colors, self._remove_source
         )
+        self._rebuild_meter_rows()
         self._refresh_sources_ui()
         self._schedule_preview()
 
@@ -1257,6 +1536,7 @@ class SmemoGui:
         if row is not None:
             row.destroy()
         self._entries.pop(key, None)
+        self._rebuild_meter_rows()
         self._refresh_sources_ui()
         self._schedule_preview()
 
@@ -1265,21 +1545,26 @@ class SmemoGui:
             self.empty_hint.pack_forget()
         else:
             self.empty_hint.pack(anchor="w", pady=4)
+        self._save_preferences()
         self._sync_buttons()
 
     def _selected_sources(
         self,
     ) -> tuple[str, tuple[str | None, ...], tuple[str | None, ...], tuple[int, ...]]:
         mic_devices = tuple(
-            item.device_id for item in self._entries.values() if item.kind == "mic"
+            item.device_id
+            for item in self._entries.values()
+            if item.kind == "mic" and item.available
         )
         system_devices = tuple(
-            item.device_id for item in self._entries.values() if item.kind == "system"
+            item.device_id
+            for item in self._entries.values()
+            if item.kind == "system" and item.available
         )
         app_pids = tuple(
             int(item.device_id)
             for item in self._entries.values()
-            if item.kind == "app" and item.device_id
+            if item.kind == "app" and item.available and item.device_id
         )
         if mic_devices and (system_devices or app_pids):
             source = "split"
@@ -1305,7 +1590,9 @@ class SmemoGui:
         if self.easy_var.get():
             enabled = self._connected and not self._easy_selection().empty
         else:
-            enabled = self._connected and bool(self._entries)
+            enabled = self._connected and any(
+                item.available for item in self._entries.values()
+            )
         self.start_button.configure(state="normal" if enabled else "disabled")
         self.stop_button.configure(state="disabled")
         self.pause_button.configure(state="disabled")
@@ -1358,8 +1645,8 @@ class SmemoGui:
             return
         if not self._connected:
             messagebox.showwarning(
-                "Nicht verbunden",
-                "Das Backend ist nicht erreichbar. Bitte „Neu verbinden“ wählen.",
+                tr("Nicht verbunden"),
+                tr("Das Backend ist nicht erreichbar. Bitte „Neu verbinden“ wählen."),
             )
             return
         if self.easy_var.get():
@@ -1372,30 +1659,48 @@ class SmemoGui:
             app_pids: tuple[int, ...] = ()
             if not source:
                 messagebox.showinfo(
-                    "Alles stumm",
-                    "Mikrofon und Systemton stehen auf „nicht aufnehmen“. "
-                    "Bitte mindestens eines aktivieren.",
+                    tr("Alles stumm"),
+                    tr(
+                        "Mikrofon und Systemton stehen auf „nicht aufnehmen“. "
+                        "Bitte mindestens eines aktivieren."
+                    ),
                 )
                 return
             self._log(
-                "Aufnahme-Quellen: "
-                + " + ".join(
-                    label
-                    for label, active in (
-                        ("Mikrofon", bool(mic_devices)),
-                        ("Systemton", bool(system_devices)),
+                tr("Aufnahme-Quellen: {sources}").format(
+                    sources=" + ".join(
+                        label
+                        for label, active in (
+                            (tr("Mikrofon"), bool(mic_devices)),
+                            (tr("Systemton"), bool(system_devices)),
+                        )
+                        if active
                     )
-                    if active
                 )
             )
         else:
+            self._reconcile_sources()
             source, mic_devices, system_devices, app_pids = self._selected_sources()
             if not source:
                 messagebox.showinfo(
-                    "Keine Quelle",
-                    "Bitte zuerst ein Mikrofon, einen Ausgang oder ein Programm hinzufügen.",
+                    tr("Keine Quelle"),
+                    tr(
+                        "Bitte zuerst ein Mikrofon, einen Ausgang oder ein Programm "
+                        "hinzufügen."
+                    ),
                 )
                 return
+            missing = [
+                tr(item.name)
+                for item in self._entries.values()
+                if not item.available
+            ]
+            if missing:
+                self._log(
+                    tr("Nicht verfügbare Quellen werden übersprungen: {names}").format(
+                        names=", ".join(missing)
+                    )
+                )
 
         self._stop_preview()
         self._reset_levels()
@@ -1404,7 +1709,9 @@ class SmemoGui:
             speakers = max(0, int(self.speakers_var.get() or 0))
         except (tk.TclError, ValueError):
             speakers = 0
-        title = self.title_var.get().strip() or "Aufnahme " + time.strftime("%Y-%m-%d %H:%M")
+        title = self.title_var.get().strip() or tr("Aufnahme") + " " + time.strftime(
+            "%Y-%m-%d %H:%M"
+        )
         # Projektordner (Launcher/Entwicklung) oder Benutzerprofil (installierte App).
         out_dir = (
             recordings_dir() if self.project_root is None else self.project_root / "recordings"
@@ -1435,10 +1742,28 @@ class SmemoGui:
         self._paused_at = None
         self.timer_label.configure(text="00:00:00")
         self.pause_button.configure(text="Ⅱ Pause")
-        self._set_state("Aufnahme läuft", self.colors["bad"])
+        self._set_recording_fields(locked=True)
+        self._set_state(tr("Aufnahme läuft"), self.colors["bad"])
         self._sync_buttons()
-        self._log(f"Aufnahme startet ({source}) – Titel: {title}")
+        self._log(
+            tr("Aufnahme startet ({source}) – Titel: {title}").format(
+                source=source, title=title
+            )
+        )
         self._worker = self._start_thread(self._record_worker, recorder, api)
+
+    def _set_recording_fields(self, *, locked: bool) -> None:
+        """Titel/Sprache/Sprecher während der Aufnahme sperren (nicht änderbar)."""
+        for widget in getattr(self, "_recording_fields", []):
+            try:
+                if locked:
+                    widget.configure(state="readonly")
+                elif isinstance(widget, ttk.Combobox):
+                    widget.configure(state="readonly")
+                else:
+                    widget.configure(state="normal")
+            except tk.TclError:
+                pass
 
     def _record_worker(self, recorder: Recorder, api: SmemoApiClient) -> None:
         try:
@@ -1458,11 +1783,13 @@ class SmemoGui:
         if recorder is None or self._finishing:
             return
         self._finishing = True
-        self._set_state("Aufnahme wird beendet …", self.colors["warn"])
+        self._set_state(tr("Aufnahme wird beendet …"), self.colors["warn"])
         self._sync_buttons()
         recorder.request_resume()
         recorder.request_stop()
-        self._log("Stopp: Chunks werden hochgeladen, danach startet die Verarbeitung.")
+        self._log(
+            tr("Stopp: Chunks werden hochgeladen, danach startet die Verarbeitung.")
+        )
 
     def _toggle_pause(self) -> None:
         recorder = self._recorder
@@ -1474,14 +1801,14 @@ class SmemoGui:
                 self._paused_total += time.monotonic() - self._paused_at
                 self._paused_at = None
             self.pause_button.configure(text="Ⅱ Pause")
-            self._set_state("Aufnahme läuft", self.colors["bad"])
-            self._log("Aufnahme fortgesetzt.")
+            self._set_state(tr("Aufnahme läuft"), self.colors["bad"])
+            self._log(tr("Aufnahme fortgesetzt."))
             return
         recorder.request_pause()
         self._paused_at = time.monotonic()
-        self.pause_button.configure(text="▶ Weiter")
-        self._set_state("Pausiert – es wird nichts aufgenommen", self.colors["warn"])
-        self._log("Aufnahme pausiert.")
+        self.pause_button.configure(text=tr("▶ Weiter"))
+        self._set_state(tr("Pausiert – es wird nichts aufgenommen"), self.colors["warn"])
+        self._log(tr("Aufnahme pausiert."))
         self._reset_levels()
 
     def _update_timer(self) -> None:
@@ -1500,54 +1827,82 @@ class SmemoGui:
         self._paused_at = None
         self._paused_total = 0.0
         self.pause_button.configure(text="Ⅱ Pause")
+        self._set_recording_fields(locked=False)
         for track in summary.get("tracks") or []:
             self._log(
-                f"Spur {track.get('role')}: {track.get('seconds')} s, "
-                f"{track.get('chunks')} Chunks, WAV: {track.get('wav')}"
+                tr("Spur {role}: {seconds} s, {chunks} Chunks, WAV: {wav}").format(
+                    role=track.get("role"),
+                    seconds=track.get("seconds"),
+                    chunks=track.get("chunks"),
+                    wav=track.get("wav"),
+                )
             )
         if summary.get("encrypted"):
             self._log(
-                "Lokale Aufnahmen verschlüsselt – Wiedergabe: "
-                "smemo-client recordings open <datei>"
+                tr(
+                    "Lokale Aufnahmen verschlüsselt – Wiedergabe: "
+                    "smemo-client recordings open <datei>"
+                )
             )
         if summary.get("paused_seconds"):
-            self._log(f"Pausiert: {summary['paused_seconds']} s (nicht aufgenommen)")
+            self._log(
+                tr("Pausiert: {seconds} s (nicht aufgenommen)").format(
+                    seconds=summary["paused_seconds"]
+                )
+            )
         session_id = str(summary.get("session_id") or "")
         if session_id:
             self._last_session_id = session_id
             self.browser_button.configure(state="normal")
-            self._log(f"Ergebnisse: {self.api_url}/sessions/{session_id}")
+            self._log(
+                tr("Ergebnisse: {url}").format(
+                    url=f"{self.api_url}/sessions/{session_id}"
+                )
+            )
         errors = [str(item) for item in (summary.get("errors") or [])]
         total_seconds = sum(
             float(track.get("seconds") or 0) for track in (summary.get("tracks") or [])
         )
         if not errors and total_seconds <= 0.5:
-            self._set_state("Kein Audio aufgenommen", self.colors["warn"])
+            self._set_state(tr("Kein Audio aufgenommen"), self.colors["warn"])
             self._log(
-                "Hinweis: Die Aufnahme enthält keinen Ton – Geräte in Windows prüfen "
-                "(stumm geschaltet, falsches Gerät oder keine Wiedergabe)."
+                tr(
+                    "Hinweis: Die Aufnahme enthält keinen Ton – Geräte in Windows prüfen "
+                    "(stumm geschaltet, falsches Gerät oder keine Wiedergabe)."
+                )
             )
             messagebox.showwarning(
-                "Kein Audio aufgenommen",
-                "Es wurde kein Ton aufgezeichnet.\n\n"
-                "Bitte prüfen: Ist das Mikrofon/der Ausgang in Windows stumm geschaltet, "
-                "ist das richtige Gerät als Standard gesetzt – und läuft beim "
-                "Systemton überhaupt eine Wiedergabe?",
+                tr("Kein Audio aufgenommen"),
+                tr(
+                    "Es wurde kein Ton aufgezeichnet.\n\n"
+                    "Bitte prüfen: Ist das Mikrofon/der Ausgang in Windows stumm "
+                    "geschaltet, ist das richtige Gerät als Standard gesetzt – und "
+                    "läuft beim Systemton überhaupt eine Wiedergabe?"
+                ),
             )
         if errors:
-            self._set_state("Aufnahme mit Fehlern beendet", self.colors["bad"])
+            self._set_state(tr("Aufnahme mit Fehlern beendet"), self.colors["bad"])
             for message in errors:
-                self._log(f"Fehler: {message}")
+                self._log(tr("Fehler: {message}").format(message=message))
         elif summary.get("pipeline_started"):
-            self._set_state("Fertig – Verarbeitung läuft im Backend", self.colors["ok"])
-            self._log("Verarbeitung (Transkription, Sprecher, Auswertung) gestartet.")
+            self._set_state(
+                tr("Fertig – Verarbeitung läuft im Backend"), self.colors["ok"]
+            )
+            self._log(
+                tr("Verarbeitung (Transkription, Sprecher, Auswertung) gestartet.")
+            )
         else:
-            self._set_state("Aufnahme beendet", self.colors["ok"])
+            self._set_state(tr("Aufnahme beendet"), self.colors["ok"])
             if summary.get("pipeline_error"):
-                self._log(f"Verarbeitung nicht gestartet: {summary['pipeline_error']}")
+                self._log(
+                    tr("Verarbeitung nicht gestartet: {error}").format(
+                        error=summary["pipeline_error"]
+                    )
+                )
         self._reset_levels()
         self._sync_buttons()
         self._schedule_preview()
+        self._apply_pending_appearance()
 
     def _fail_recording(self, message: str) -> None:
         self._recording = False
@@ -1556,11 +1911,13 @@ class SmemoGui:
         self._paused_at = None
         self._paused_total = 0.0
         self.pause_button.configure(text="Ⅱ Pause")
-        self._set_state("Aufnahme fehlgeschlagen", self.colors["bad"])
-        self._log(f"FEHLER: {message}")
-        messagebox.showerror("Aufnahme fehlgeschlagen", message)
+        self._set_recording_fields(locked=False)
+        self._set_state(tr("Aufnahme fehlgeschlagen"), self.colors["bad"])
+        self._log(tr("FEHLER: {message}").format(message=message))
+        messagebox.showerror(tr("Aufnahme fehlgeschlagen"), message)
         self._sync_buttons()
         self._schedule_preview()
+        self._apply_pending_appearance()
 
     # -- Verbindung -----------------------------------------------------------
     def _client(self, timeout: float = 60.0) -> SmemoApiClient:
@@ -1573,16 +1930,144 @@ class SmemoGui:
         )
 
     def _open_settings(self) -> None:
-        """Adresse/Zugang ändern (erster Start oder Wechsel des Kontos)."""
+        """Adresse/Zugang, Sprache und Design ändern."""
+        old_prefs = dict(self._preferences)
         dialog = RecorderSetupDialog(
             self.root,
             config=self.config,
             config_file=self.config_file,
+            preferences_path=self._prefs_path,
+            recordings_path=self._recordings_path(),
         )
         saved = dialog.show()
-        if saved is None:
+        # Der Dialog schreibt Sprache/Design selbst; hier nur neu einlesen.
+        self._preferences = load_preferences(self._prefs_path)
+        self._apply_appearance_if_changed(old_prefs)
+        if saved is not None:
+            self._apply_config(saved)
+
+    def _recordings_path(self) -> Path:
+        """Ordner der lokalen Aufnahmen (Projekt bzw. Benutzerprofil)."""
+        return (
+            recordings_dir()
+            if self.project_root is None
+            else self.project_root / "recordings"
+        )
+
+    def _apply_appearance_if_changed(self, old_prefs: dict[str, Any]) -> None:
+        new_language = str(self._preferences.get("language", "de"))
+        new_theme = normalize_theme(self._preferences.get("theme", "system"))
+        if (
+            new_language == str(old_prefs.get("language", "de"))
+            and new_theme == normalize_theme(old_prefs.get("theme", "system"))
+        ):
             return
-        self._apply_config(saved)
+        set_language(new_language)
+        self._language_pref = get_language()
+        self._theme_pref = new_theme
+        self._request_appearance_rebuild()
+
+    def _request_appearance_rebuild(self) -> None:
+        """Sprache/Design anwenden – während einer Aufnahme erst danach."""
+        if self._recording or self._finishing:
+            self._appearance_pending = True
+            self._log(
+                tr("Sprache/Design wird nach der Aufnahme übernommen.")
+            )
+            return
+        self._rebuild_ui()
+
+    def _apply_pending_appearance(self) -> None:
+        if getattr(self, "_appearance_pending", False):
+            self._appearance_pending = False
+            self._rebuild_ui()
+
+    def _rebuild_ui(self) -> None:
+        """Oberfläche mit neuer Sprache/dem neuen Design neu aufbauen.
+
+        Widgets werden mit festen Farben erzeugt – ein Wechsel braucht deshalb
+        einen Neuaufbau. Quellen, Optionen und Protokoll bleiben erhalten.
+        """
+        title = self.title_var.get()
+        language = self.language_var.get()
+        try:
+            speakers = int(self.speakers_var.get())
+        except (tk.TclError, ValueError):
+            speakers = 0
+        live = bool(self.live_var.get())
+        preview = bool(self.preview_var.get())
+        try:
+            log_text = self.log_widget.get("1.0", "end")
+        except tk.TclError:
+            log_text = ""
+        try:
+            state_text = self.state_label.cget("text")
+            state_color = self.state_label.cget("foreground")
+            timer_text = self.timer_label.cget("text")
+        except tk.TclError:
+            state_text, state_color, timer_text = tr("bereit"), self.colors["muted"], "00:00:00"
+        entries = list(self._entries.values())
+
+        self._stop_preview()
+        self.colors = configure_theme(self.root, mode=self._theme_pref)
+        try:
+            self.root.configure(background=self.colors["bg"])
+        except tk.TclError:
+            pass
+        self._wrap.destroy()
+        self._entries = {}
+        self._rows = {}
+        self._meter_rows = {}
+        self._combos = {}
+        self._add_buttons = {}
+        self._easy_rows = {}
+        self._build_ui()
+
+        self.title_var.set(title)
+        self.language_var.set(language)
+        self.speakers_var.set(speakers)
+        self.live_var.set(live)
+        self.preview_var.set(preview)
+        self.timer_label.configure(text=timer_text)
+        self._set_state(state_text, state_color)
+        for entry in entries:
+            self._entries[entry.key] = entry
+            self._rows[entry.key] = SourceRow(
+                self.source_list, entry, self.colors, self._remove_source
+            )
+        self._rebuild_meter_rows()
+        self._refresh_sources_ui()
+        self._repopulate_pickers()
+        if log_text.strip():
+            self.log_widget.configure(state="normal")
+            self.log_widget.insert("1.0", log_text.rstrip("\n") + "\n")
+            self.log_widget.see("end")
+            self.log_widget.configure(state="disabled")
+        self._update_lock_button()
+        self._sync_buttons()
+        self._schedule_preview()
+
+    def _repopulate_pickers(self) -> None:
+        """Comboboxen nach einem Neuaufbau mit den bekannten Geräten füllen."""
+        mic = self._combos.get("mic")
+        system = self._combos.get("system")
+        app = self._combos.get("app")
+        if mic is not None:
+            mic.configure(values=[tr(label) for _id, label in self._mic_options])
+            if self._mic_options and not mic.get():
+                mic.current(0)
+        if system is not None:
+            system.configure(values=[tr(label) for _id, label in self._system_options])
+            if self._system_options and not system.get():
+                system.current(0)
+        if app is not None and self._app_options:
+            app.configure(
+                state="readonly",
+                values=[label for _pid, label in self._app_options],
+            )
+            self._add_buttons["app"].configure(state="normal")
+            if not app.get():
+                app.current(0)
 
     def _apply_config(self, saved: RecorderConfig, *, reason: str = "") -> None:
         """Neue Konfiguration übernehmen, protokollieren und neu verbinden."""
@@ -1590,18 +2075,24 @@ class SmemoGui:
         self.api_url = saved.url
         self.session_token = saved.session_token
         self.ca_bundle = saved.ca_bundle
-        self._log(f"Einstellungen gespeichert: {self.config_file}")
+        self._log(
+            tr("Einstellungen gespeichert: {path}").format(path=self.config_file)
+        )
         if reason:
             self._log(reason)
-        self._log(f"Backend-Ziel: {self.api_url}")
+        self._log(tr("Backend-Ziel: {url}").format(url=self.api_url))
         if self.session_token:
             self._log(
-                f"Anmeldung: Benutzerkonto {saved.username or ''}".rstrip()
+                tr("Anmeldung: Benutzerkonto {user}").format(
+                    user=saved.username or ""
+                ).rstrip()
             )
         else:
-            self._log("Anmeldung: keine Sitzung – bitte über „Einstellungen“ anmelden.")
+            self._log(
+                tr("Anmeldung: keine Sitzung – bitte über „Einstellungen“ anmelden.")
+            )
         if self.ca_bundle:
-            self._log(f"TLS: eigene CA aus {self.ca_bundle}")
+            self._log(tr("TLS: eigene CA aus {path}").format(path=self.ca_bundle))
         # Sperr-Einstellungen können sich im Einstellungen-Dialog geändert haben.
         self._lock = load_lock_settings(self.config_file)
         self._update_lock_button()
@@ -1610,15 +2101,19 @@ class SmemoGui:
     def _open_account_online(self) -> None:
         """Konto & Sicherheit gibt es nur noch online – im Browser öffnen."""
         url = f"{self.api_url.rstrip('/')}/users"
-        self._log(f"Öffne Konto-Verwaltung im Browser: {url}")
+        self._log(tr("Öffne Konto-Verwaltung im Browser: {url}").format(url=url))
         try:
             webbrowser.open(url)
         except Exception as exc:  # noqa: BLE001 - Browser darf die App nicht beenden
-            self._log(f"Browser konnte nicht geöffnet werden: {exc}")
+            self._log(
+                tr("Browser konnte nicht geöffnet werden: {error}").format(error=exc)
+            )
             messagebox.showerror(
-                "Browser",
-                "Der Browser konnte nicht geöffnet werden.\n\n"
-                f"Bitte die Seite manuell öffnen:\n{url}",
+                tr("Browser"),
+                tr(
+                    "Der Browser konnte nicht geöffnet werden.\n\n"
+                    "Bitte die Seite manuell öffnen:\n{url}"
+                ).format(url=url),
             )
 
     def _update_lock_button(self) -> None:
@@ -1639,7 +2134,9 @@ class SmemoGui:
         if self._lock.idle_seconds <= 0:
             return
         if time.monotonic() - self._last_activity >= self._lock.idle_seconds:
-            self._lock_now(reason="Automatisch gesperrt – bitte neu anmelden.")
+            self._lock_now(
+                reason=tr("Automatisch gesperrt – bitte neu anmelden.")
+            )
 
     def _lock_now(self, *, reason: str = "") -> None:
         """Oberfläche sperren; eine laufende Aufnahme läuft im Hintergrund weiter."""
@@ -1647,20 +2144,22 @@ class SmemoGui:
             return
         if not self._lock.enabled:
             messagebox.showinfo(
-                "App-Sperre",
-                "Die App-Sperre ist ausgeschaltet.\n\n"
-                "Einschalten unter „Einstellungen“ → „App-Sperre“.",
+                tr("App-Sperre"),
+                tr(
+                    "Die App-Sperre ist ausgeschaltet.\n\n"
+                    "Einschalten unter „Einstellungen“ → „App-Sperre“."
+                ),
             )
             return
         self._locked = True
-        self._log("App gesperrt – Anmeldung erforderlich.")
+        self._log(tr("App gesperrt – Anmeldung erforderlich."))
         try:
             dialog = UnlockDialog(
                 self.root,
                 config=self.config,
                 config_file=self.config_file,
                 lock=self._lock,
-                reason=reason or "Bitte anmelden, um fortzufahren.",
+                reason=reason or tr("Bitte anmelden, um fortzufahren."),
             )
             result = dialog.show()
         finally:
@@ -1670,14 +2169,16 @@ class SmemoGui:
             return
         self._note_activity()
         if result is not self.config:
-            self._apply_config(result, reason="Entsperrt")
+            self._apply_config(result, reason=tr("Entsperrt"))
         else:
-            self._log("Entsperrt.")
+            self._log(tr("Entsperrt."))
             self._schedule_preview()
 
     def _reconnect(self) -> None:
         self._connected = False
-        self.connect_label.configure(text="● verbinde …", foreground=self.colors["warn"])
+        self.connect_label.configure(
+            text=tr("● verbinde …"), foreground=self.colors["warn"]
+        )
         self._sync_buttons()
         self._start_thread(self._connect_worker)
 
@@ -1687,17 +2188,24 @@ class SmemoGui:
             try:
                 health = api.health()
             except Exception as exc:  # noqa: BLE001 - Backend evtl. noch nicht gestartet
-                self._post("log", f"Backend nicht erreichbar ({exc})")
-                self._post("conn-state", ("starte Backend …", "warn"))
+                self._post(
+                    "log", tr("Backend nicht erreichbar ({error})").format(error=exc)
+                )
+                self._post("conn-state", (tr("starte Backend …"), "warn"))
                 reason = self._start_backend()
                 if reason is not None:
                     self._post("connect-failed", reason)
                     return
                 health = self._wait_for_health()
                 if health is None:
-                    self._post("connect-failed", "Backend antwortet nicht")
+                    self._post("connect-failed", tr("Backend antwortet nicht"))
                     return
-            self._post("log", f"Backend verbunden: {health.get('status')} ({self.api_url})")
+            self._post(
+                "log",
+                tr("Backend verbunden: {status} ({url})").format(
+                    status=health.get("status"), url=self.api_url
+                ),
+            )
             self._post("connect-ok", self.api_url)
         finally:
             api.close()
@@ -1724,7 +2232,11 @@ class SmemoGui:
                 bufsize=1,
             )
         except OSError as exc:
-            raise RuntimeError(f"Befehl nicht ausführbar: {command[0]} ({exc})") from exc
+            raise RuntimeError(
+                tr("Befehl nicht ausführbar: {command} ({error})").format(
+                    command=command[0], error=exc
+                )
+            ) from exc
         lines: list[str] = []
         started = time.monotonic()
         stream = process.stdout
@@ -1738,7 +2250,9 @@ class SmemoGui:
                     if time.monotonic() - started > timeout:
                         self._post(
                             "log",
-                            f"Zeitlimit von {int(timeout)} s erreicht – breche Start ab.",
+                            tr("Zeitlimit von {seconds} s erreicht – breche Start ab.").format(
+                                seconds=int(timeout)
+                            ),
                         )
                         process.kill()
                         break
@@ -1756,10 +2270,10 @@ class SmemoGui:
         """
         command = backend_start_command(self.project_root)
         if command is None:
-            reason = (
+            reason = tr(
                 "Backend nicht erreichbar und kein lokaler Projektordner – bitte auf "
-                f"dem Server starten ({self.api_url})"
-            )
+                "dem Server starten ({url})"
+            ).format(url=self.api_url)
             self._post("log", reason)
             return reason
         try:
@@ -1769,13 +2283,13 @@ class SmemoGui:
             return str(exc)
         if code != 0:
             hint = backend_failure_hint("\n".join(lines))
-            reason = f"Backend-Start fehlgeschlagen (Code {code})"
+            reason = tr("Backend-Start fehlgeschlagen (Code {code})").format(code=code)
             if hint:
                 reason += f" – {hint}"
             self._post("log", reason)
             diagnostics.log("Backend-Start fehlgeschlagen:\n" + "\n".join(lines[-40:]))
             return reason
-        self._post("log", "Backend-Start abgeschlossen – warte auf Antwort …")
+        self._post("log", tr("Backend-Start abgeschlossen – warte auf Antwort …"))
         return None
 
     def _wait_for_health(self) -> dict[str, Any] | None:
@@ -1794,14 +2308,18 @@ class SmemoGui:
         self._connected = connected
         if connected:
             self.connect_label.configure(
-                text=f"● verbunden – {detail}", foreground=self.colors["ok"]
+                text=tr("● verbunden – {detail}").format(detail=detail),
+                foreground=self.colors["ok"],
             )
         else:
             self.connect_label.configure(
-                text=f"● nicht verbunden – {detail}", foreground=self.colors["bad"]
+                text=tr("● nicht verbunden – {detail}").format(detail=detail),
+                foreground=self.colors["bad"],
             )
             if self._recording:
-                self._log("Hinweis: Aufnahme läuft weiter, Uploads werden erneut versucht.")
+                self._log(
+                    tr("Hinweis: Aufnahme läuft weiter, Uploads werden erneut versucht.")
+                )
         self._sync_buttons()
 
     def _open_session(self) -> None:
@@ -1826,8 +2344,10 @@ class SmemoGui:
                     self._handle_event(kind, payload)
                 except Exception:  # noqa: BLE001 - ein Fehler darf die UI nicht einfrieren
                     self._log(
-                        f"Interner Fehler bei '{kind}': "
-                        + traceback.format_exc(limit=3).strip().splitlines()[-1]
+                        tr("Interner Fehler bei '{kind}': {error}").format(
+                            kind=kind,
+                            error=traceback.format_exc(limit=3).strip().splitlines()[-1],
+                        )
                     )
         except queue.Empty:
             pass
@@ -1849,7 +2369,8 @@ class SmemoGui:
         elif kind == "levels":
             levels = {str(key): float(value) for key, value in dict(payload).items()}
             for key, rms in levels.items():
-                row = self._rows.get(key)
+                identity = self._meter_rows.get(key, key)
+                row = self._rows.get(identity)
                 if row is not None:
                     row.set_level(rms)
             self._apply_easy_levels(levels)
@@ -1897,7 +2418,11 @@ class SmemoGui:
         """
         text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         try:
-            self._log("FEHLER (intern): " + text.strip().splitlines()[-1])
+            self._log(
+                tr("FEHLER (intern): {error}").format(
+                    error=text.strip().splitlines()[-1]
+                )
+            )
         except Exception:  # noqa: BLE001 - Log darf nicht erneut scheitern
             pass
         try:
@@ -1909,8 +2434,8 @@ class SmemoGui:
     def _on_close(self) -> None:
         if self._recording or self._finishing:
             if not messagebox.askyesno(
-                "Aufnahme läuft",
-                "Aufnahme beenden und Verarbeitung starten?",
+                tr("Aufnahme läuft"),
+                tr("Aufnahme beenden und Verarbeitung starten?"),
             ):
                 return
             self._closing = True
@@ -1995,6 +2520,12 @@ def _start(options: list[str]) -> int:
         env_settings = read_env_file(project_root / ".env")
         port = env_settings.get("SMEMO_PORT", "").strip() or "8080"
         config = replace(config, url=f"http://127.0.0.1:{port}")
+    # Sprache/Design vor allen Dialogen anwenden (Einstellungen im Profil).
+    data_root = project_root or default_config_dir()
+    prefs_path = preferences_path(data_root)
+    preferences = load_preferences(prefs_path)
+    set_language(preferences.get("language", "de"))
+    theme_pref = normalize_theme(preferences.get("theme", "system"))
     diagnostics.log(
         f"Konfiguration: {config_file} (Quelle {config.source}, "
         f"Adresse {config.url or '—'}, Anmeldung "
@@ -2005,17 +2536,31 @@ def _start(options: list[str]) -> int:
         root = tk.Tk()
     except tk.TclError as exc:
         diagnostics.log(f"Tkinter nicht verfügbar: {exc}")
-        diagnostics.show_error("Smemo Aufnahme startet nicht", f"Tkinter nicht verfügbar: {exc}")
+        diagnostics.show_error(
+            tr("Smemo Aufnahme startet nicht"),
+            tr("Tkinter nicht verfügbar: {error}").format(error=exc),
+        )
         return 1
     diagnostics.log("Tkinter gestartet")
     _set_window_icon(root)
+    try:
+        configure_theme(root, mode=theme_pref)
+    except Exception:  # noqa: BLE001 - Theme darf den Start nicht verhindern
+        pass
 
     first_run = needs_setup(config)
     just_configured = False
     if first_run or force_settings:
         root.withdraw()
         saved = RecorderSetupDialog(
-            root, config=config, config_file=config_file, first_run=first_run
+            root,
+            config=config,
+            config_file=config_file,
+            first_run=first_run,
+            preferences_path=prefs_path,
+            recordings_path=(
+                recordings_dir() if project_root is None else project_root / "recordings"
+            ),
         ).show()
         if saved is None and first_run:
             root.destroy()
@@ -2041,7 +2586,7 @@ def _start(options: list[str]) -> int:
             config=config,
             config_file=config_file,
             lock=lock,
-            reason="Bitte anmelden, um Smemo zu entsperren.",
+            reason=tr("Bitte anmelden, um Smemo zu entsperren."),
         ).show()
         if unlocked is None:
             root.destroy()

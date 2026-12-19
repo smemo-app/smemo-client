@@ -21,6 +21,7 @@ from typing import Any, Callable
 from .api import SmemoApiClient
 from .applock import MIN_PIN_LENGTH, LockSettings, verify_pin
 from .devicelogin import DeviceLoginDialog
+from .i18n import tr
 from .settings import RecorderConfig, save_config
 
 ApiFactory = Callable[..., SmemoApiClient]
@@ -58,7 +59,7 @@ class UnlockDialog:
     def _build(self, root: tk.Tk) -> None:
         dialog = tk.Toplevel(root)
         self._dialog = dialog
-        dialog.title("Smemo Aufnahme – gesperrt")
+        dialog.title(tr("Smemo Aufnahme – gesperrt"))
         dialog.resizable(False, False)
         if root.winfo_viewable():
             try:
@@ -69,11 +70,11 @@ class UnlockDialog:
         body = ttk.Frame(dialog, padding=20)
         body.pack(fill="both", expand=True)
         ttk.Label(
-            body, text="🔒 Smemo ist gesperrt", font=("Segoe UI Semibold", 15)
+            body, text=tr("🔒 Smemo ist gesperrt"), font=("Segoe UI Semibold", 15)
         ).grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(
             body,
-            text=self.reason or "Bitte anmelden, um fortzufahren.",
+            text=self.reason or tr("Bitte anmelden, um fortzufahren."),
             wraplength=440,
             justify="left",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 12))
@@ -81,7 +82,7 @@ class UnlockDialog:
         row = 2
         self.pin_entry: ttk.Entry | None = None
         if self.lock.pin_set:
-            ttk.Label(body, text="PIN").grid(row=row, column=0, sticky="w", pady=3)
+            ttk.Label(body, text=tr("PIN")).grid(row=row, column=0, sticky="w", pady=3)
             self.pin_var = tk.StringVar()
             self.pin_entry = ttk.Entry(
                 body, textvariable=self.pin_var, show="•", width=26
@@ -89,7 +90,7 @@ class UnlockDialog:
             self.pin_entry.grid(row=row, column=1, sticky="we", pady=3)
             row += 1
             ttk.Button(
-                body, text="Mit PIN entsperren", command=self._unlock_pin
+                body, text=tr("Mit PIN entsperren"), command=self._unlock_pin
             ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 8))
             row += 1
             ttk.Separator(body, orient="horizontal").grid(
@@ -100,18 +101,18 @@ class UnlockDialog:
             self.pin_var = tk.StringVar()
 
         ttk.Label(
-            body, text="Mit Passwort anmelden", font=("Segoe UI Semibold", 11)
+            body, text=tr("Mit Passwort anmelden"), font=("Segoe UI Semibold", 11)
         ).grid(row=row, column=0, columnspan=2, sticky="w")
         row += 1
 
-        ttk.Label(body, text="Benutzername").grid(row=row, column=0, sticky="w", pady=3)
+        ttk.Label(body, text=tr("Benutzername")).grid(row=row, column=0, sticky="w", pady=3)
         self.user_var = tk.StringVar(value=self.config.username)
         ttk.Entry(body, textvariable=self.user_var, width=32).grid(
             row=row, column=1, sticky="we", pady=3
         )
         row += 1
 
-        ttk.Label(body, text="Passwort").grid(row=row, column=0, sticky="w", pady=3)
+        ttk.Label(body, text=tr("Passwort")).grid(row=row, column=0, sticky="w", pady=3)
         self.password_var = tk.StringVar()
         self.password_entry = ttk.Entry(
             body, textvariable=self.password_var, show="•", width=32
@@ -119,7 +120,7 @@ class UnlockDialog:
         self.password_entry.grid(row=row, column=1, sticky="we", pady=3)
         row += 1
 
-        ttk.Label(body, text="2FA-Code (falls aktiviert)").grid(
+        ttk.Label(body, text=tr("2FA-Code (falls aktiviert)")).grid(
             row=row, column=0, sticky="w", pady=3
         )
         self.totp_var = tk.StringVar()
@@ -135,14 +136,14 @@ class UnlockDialog:
         buttons = ttk.Frame(body)
         buttons.grid(row=row, column=0, columnspan=2, sticky="e", pady=(14, 0))
         self.login_button = ttk.Button(
-            buttons, text="Anmelden", command=self._unlock_password
+            buttons, text=tr("Anmelden"), command=self._unlock_password
         )
         self.login_button.pack(side="left", padx=(0, 8))
         self.device_button = ttk.Button(
-            buttons, text="Im Browser anmelden (Geräte-Code)", command=self._device_login
+            buttons, text=tr("Im Browser anmelden (Geräte-Code)"), command=self._device_login
         )
         self.device_button.pack(side="left", padx=(0, 8))
-        ttk.Button(buttons, text="Beenden", command=self._quit).pack(side="left")
+        ttk.Button(buttons, text=tr("Beenden"), command=self._quit).pack(side="left")
 
         dialog.protocol("WM_DELETE_WINDOW", self._quit)
         dialog.bind("<Return>", lambda _event: self._unlock_password())
@@ -172,20 +173,22 @@ class UnlockDialog:
             return
         if not self.config.session_token:
             self._set_status(
-                "Es ist keine Sitzung gespeichert – bitte mit Passwort anmelden.",
+                tr("Es ist keine Sitzung gespeichert – bitte mit Passwort anmelden."),
                 bad=True,
             )
             return
         pin = self.pin_var.get().strip()
         if not pin.isdigit() or len(pin) < MIN_PIN_LENGTH:
             self._set_status(
-                f"Bitte die PIN eingeben (mindestens {MIN_PIN_LENGTH} Ziffern).",
+                tr("Bitte die PIN eingeben (mindestens {length} Ziffern).").format(
+                    length=MIN_PIN_LENGTH
+                ),
                 bad=True,
             )
             return
         if not verify_pin(pin, self.lock.pin_hash):
             self.pin_var.set("")
-            self._set_status("PIN stimmt nicht.", bad=True)
+            self._set_status(tr("PIN stimmt nicht."), bad=True)
             return
         self._result = self.config
         self._dialog.destroy()
@@ -197,13 +200,13 @@ class UnlockDialog:
         password = self.password_var.get()
         totp = self.totp_var.get().strip()
         if not username:
-            self._set_status("Bitte den Benutzernamen eingeben.", bad=True)
+            self._set_status(tr("Bitte den Benutzernamen eingeben."), bad=True)
             return
         if not password:
-            self._set_status("Bitte das Passwort eingeben.", bad=True)
+            self._set_status(tr("Bitte das Passwort eingeben."), bad=True)
             return
         self._busy = True
-        self._set_status("Melde an …")
+        self._set_status(tr("Melde an …"))
         self._queue.clear()
         threading.Thread(
             target=lambda: self._queue.append(self._login(username, password, totp)),
@@ -231,7 +234,7 @@ class UnlockDialog:
             except Exception:  # noqa: BLE001 - Aufräumen darf nicht werfen
                 pass
         if not token:
-            return "error", "Anmeldung lieferte keine Sitzung."
+            return "error", tr("Anmeldung lieferte keine Sitzung.")
         return "ok", (username, token)
 
     def _poll(self) -> None:
@@ -250,7 +253,9 @@ class UnlockDialog:
             save_config(updated, self.config_file)
         except OSError as exc:
             self._set_status(
-                f"Angemeldet, aber die Sitzung wurde nicht gespeichert: {exc}",
+                tr("Angemeldet, aber die Sitzung wurde nicht gespeichert: {error}").format(
+                    error=exc
+                ),
                 bad=True,
             )
         self._result = updated

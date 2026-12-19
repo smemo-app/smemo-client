@@ -178,6 +178,77 @@ def seal_paths(
     return sealed
 
 
+def unseal_file(path: Path | str, *, config_file: str | Path | None = None) -> bool:
+    """Verschlüsselte Datei an Ort und Stelle wieder entschlüsseln.
+
+    ``False`` = Datei war bereits Klartext (nichts zu tun). Der Klartext
+    entsteht zuerst in einer temporären Datei und ersetzt erst nach Erfolg das
+    Original – ein Abbruch lässt die verschlüsselte Fassung unangetastet.
+    """
+    target = Path(path)
+    if not target.is_file() or not is_sealed(target):
+        return False
+    aes = AESGCM(key(config_file))
+    tmp = target.with_name(target.name + ".plain.tmp")
+    try:
+        with target.open("rb") as handle, tmp.open("wb") as out:
+            if handle.read(len(MAGIC)) != MAGIC:
+                raise RecordingCryptoError("Kopf der Datei ist beschädigt.")
+            header_length = int.from_bytes(handle.read(4), "big")
+            header = json.loads(handle.read(header_length).decode("utf-8") or "{}")
+            if int(header.get("v") or 0) != HEADER_VERSION:
+                raise RecordingCryptoError(f"Unbekannte Version: {header.get('v')!r}")
+            index = 0
+            while True:
+                size_bytes = handle.read(4)
+                if not size_bytes:
+                    break
+                if len(size_bytes) != 4:
+                    raise RecordingCryptoError("Datei ist unvollständig.")
+                size = int.from_bytes(size_bytes, "big")
+                nonce = handle.read(12)
+                sealed = handle.read(size)
+                if len(nonce) != 12 or len(sealed) != size:
+                    raise RecordingCryptoError("Datei ist unvollständig.")
+                try:
+                    out.write(aes.decrypt(nonce, sealed, _aad(target.name, index)))
+                except Exception as exc:  # noqa: BLE001 - GCM-Fehler = falscher Schlüssel
+                    raise RecordingCryptoError(
+                        "Aufnahme kann nicht entschlüsselt werden (falscher Schlüssel, "
+                        "beschädigt oder umbenannt)."
+                    ) from exc
+                index += 1
+        tmp.replace(target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def unseal_paths(
+    paths: list[Path | str], *, config_file: str | Path | None = None
+) -> list[Path]:
+    """Mehrere Dateien entschlüsseln; Rückgabe der tatsächlich geöffneten."""
+    opened: list[Path] = []
+    for item in paths:
+        if unseal_file(item, config_file=config_file):
+            opened.append(Path(item))
+    return opened
+
+
+def recording_files(directory: Path | str) -> list[Path]:
+    """Lokale Aufnahme-Dateien eines Ordners (rekursiv, .wav/.pcm)."""
+    root = Path(directory)
+    if not root.is_dir():
+        return []
+    suffixes = {".wav", ".pcm"}
+    return [
+        item
+        for item in sorted(root.rglob("*"))
+        if item.is_file() and item.suffix.lower() in suffixes
+    ]
+
+
 __all__ = [
     "KEY_SECRET",
     "MAGIC",
@@ -185,6 +256,9 @@ __all__ = [
     "is_sealed",
     "key",
     "open_file",
+    "recording_files",
     "seal_file",
     "seal_paths",
+    "unseal_file",
+    "unseal_paths",
 ]

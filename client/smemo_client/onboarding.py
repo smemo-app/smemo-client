@@ -17,7 +17,7 @@ from __future__ import annotations
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
 from .api import SmemoApiClient, SmemoApiError
@@ -29,12 +29,28 @@ from .applock import (
     save_lock_settings,
 )
 from .devicelogin import DeviceLoginDialog
+from .easymode import load_preferences, save_preferences
+from .i18n import (
+    LANGUAGE_CODES as UI_LANGUAGE_CODES,
+    LANGUAGE_LABELS as UI_LANGUAGE_LABELS,
+    LANGUAGE_NAMES as UI_LANGUAGE_NAMES,
+    get_language,
+    tr,
+)
+from .recordings_crypto import (
+    RecordingCryptoError,
+    is_sealed,
+    recording_files,
+    seal_file,
+    unseal_file,
+)
 from .settings import (
     RecorderConfig,
     config_path,
     normalize_server_url,
     save_config,
 )
+from .theme import THEME_CODES, normalize_theme, theme_labels
 
 ApiFactory = Callable[..., SmemoApiClient]
 
@@ -58,7 +74,7 @@ def _checked_ca_bundle(value: str) -> str:
         return ""
     path = Path(text).expanduser()
     if not path.is_file():
-        raise ValueError(f"CA-Datei nicht gefunden: {path}")
+        raise ValueError(tr("CA-Datei nicht gefunden: {path}").format(path=path))
     return str(path)
 
 
@@ -93,8 +109,10 @@ def build_config(
     ca_bundle = _checked_ca_bundle(ca_bundle)
     if not username:
         raise ValueError(
-            "Bitte den Benutzernamen eingeben – der Client meldet sich mit einem "
-            "Benutzerkonto an."
+            tr(
+                "Bitte den Benutzernamen eingeben – der Client meldet sich mit einem "
+                "Benutzerkonto an."
+            )
         )
     if existing_session:
         return RecorderConfig(
@@ -107,14 +125,18 @@ def build_config(
         )
     if not password:
         raise ValueError(
-            "Bitte das Passwort zum Benutzernamen eingeben (wird nicht gespeichert)."
+            tr(
+                "Bitte das Passwort zum Benutzernamen eingeben (wird nicht gespeichert)."
+            )
         )
     api = _client(api_factory, address, ca_bundle=ca_bundle)
     try:
         api.login(username, password, totp=totp or None)
         session_token = api.session_token
     except SmemoApiError as exc:
-        raise ValueError(f"Anmeldung fehlgeschlagen: {exc}") from exc
+        raise ValueError(
+            tr("Anmeldung fehlgeschlagen: {error}").format(error=exc)
+        ) from exc
     finally:
         api.close()
     return RecorderConfig(
@@ -135,7 +157,7 @@ def probe_connection(
 ) -> tuple[bool, str]:
     """Server prüfen: erreichbar? Zugang gültig? Wer ist angemeldet?"""
     if not config.url:
-        return False, "Keine Server-Adresse angegeben."
+        return False, tr("Keine Server-Adresse angegeben.")
     api = _client(api_factory, config.url, config.session_token, config.ca_bundle)
     try:
         health = api.health()
@@ -143,15 +165,17 @@ def probe_connection(
             api.login(config.username, password)
         me = api.me()
         user = me.get("user") or {}
-        detail = f"Status {health.get('status') or 'ok'}"
+        detail = tr("Status {status}").format(status=health.get("status") or "ok")
         who = str(user.get("username") or config.username or "")
         if me.get("authenticated") and who:
             role = str(user.get("role") or "")
-            detail += f" – angemeldet als {who}" + (f" ({role})" if role else "")
+            detail += tr(" – angemeldet als {user}").format(user=who) + (
+                f" ({role})" if role else ""
+            )
             return True, detail
         if me.get("authenticated"):
-            return True, detail + " – Zugang gültig"
-        return False, detail + " – nicht angemeldet, bitte neu anmelden."
+            return True, detail + tr(" – Zugang gültig")
+        return False, detail + tr(" – nicht angemeldet, bitte neu anmelden.")
     except SmemoApiError as exc:
         return False, str(exc)
     finally:
@@ -193,15 +217,22 @@ class RecorderSetupDialog:
         config_file: Any = None,
         api_factory: ApiFactory | None = None,
         first_run: bool = False,
+        preferences_path: Path | None = None,
+        recordings_path: Path | None = None,
     ) -> None:
         self.root = root
         self.config_file = config_file or config_path()
         self.api_factory = api_factory
         self.first_run = first_run
+        self.preferences_path = (
+            Path(preferences_path) if preferences_path else None
+        )
+        self.recordings_path = Path(recordings_path) if recordings_path else None
         self.result: RecorderConfig | None = None
         self._busy = False
         self._queue: list[tuple[str, Any]] = []
         self._job: str | None = None
+        self._batch_cancel = False
 
         current = config or RecorderConfig()
         self.url_var = tk.StringVar(value=current.url or "http://127.0.0.1:8080")
@@ -210,6 +241,21 @@ class RecorderSetupDialog:
         self.totp_var = tk.StringVar()
         self.ca_var = tk.StringVar(value=current.ca_bundle)
         self.encrypt_var = tk.BooleanVar(value=bool(current.encrypt_recordings))
+        #: Ausgangszustand – entscheidet, ob alle Aufnahmen umgestellt werden.
+        self._encrypt_current = bool(current.encrypt_recordings)
+        # Sprache/Design (Darstellung) – in den GUI-Einstellungen gespeichert.
+        self._preferences = (
+            load_preferences(self.preferences_path) if self.preferences_path else {}
+        )
+        language = str(self._preferences.get("language") or get_language())
+        self.language_var = tk.StringVar(
+            value=UI_LANGUAGE_NAMES.get(language, UI_LANGUAGE_LABELS[0])
+        )
+        theme = normalize_theme(self._preferences.get("theme", "system"))
+        self._theme_label_by_code = dict(zip(THEME_CODES, theme_labels()))
+        self.theme_var = tk.StringVar(
+            value=self._theme_label_by_code.get(theme, self._theme_label_by_code["system"])
+        )
         # Beim erneuten Speichern die bestehende Sitzung behalten, wenn weder
         # Benutzername noch Passwort geändert wurden (kein erneutes Anmelden).
         self._current_user = current.username
@@ -228,7 +274,9 @@ class RecorderSetupDialog:
         dialog = tk.Toplevel(self.root)
         self._dialog = dialog
         dialog.title(
-            "Smemo Aufnahme – Einrichtung" if first_run else "Smemo Aufnahme – Einstellungen"
+            tr("Smemo Aufnahme – Einrichtung")
+            if first_run
+            else tr("Smemo Aufnahme – Einstellungen")
         )
         dialog.resizable(False, False)
         # Nur an das Hauptfenster hängen, wenn es sichtbar ist: ein ``transient``
@@ -242,113 +290,165 @@ class RecorderSetupDialog:
 
         body = ttk.Frame(dialog, padding=18)
         body.pack(fill="both", expand=True)
+        row = 0
         ttk.Label(
             body,
-            text="Willkommen bei Smemo" if first_run else "Verbindung des Aufnahme-Clients",
+            text=tr("Willkommen bei Smemo") if first_run else tr("Verbindung des Aufnahme-Clients"),
             font=("Segoe UI Semibold", 13),
-        ).grid(row=0, column=0, columnspan=2, sticky="w")
+        ).grid(row=row, column=0, columnspan=2, sticky="w")
+        row += 1
         ttk.Label(
             body,
             text=(
-                "Einmalig eintragen: Adresse des Servers und Zugang. "
-                "Danach startet das Programm direkt."
+                tr(
+                    "Einmalig eintragen: Adresse des Servers und Zugang. "
+                    "Danach startet das Programm direkt."
+                )
                 if first_run
-                else "Diese Angaben gelten für dieses Benutzerkonto auf diesem Rechner."
+                else tr("Diese Angaben gelten für dieses Benutzerkonto auf diesem Rechner.")
             ),
             wraplength=520,
             justify="left",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 14))
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 14))
+        row += 1
 
-        ttk.Label(body, text="Server-Adresse").grid(row=2, column=0, sticky="w")
+        ttk.Label(body, text=tr("Server-Adresse")).grid(row=row, column=0, sticky="w")
         url_entry = ttk.Entry(body, textvariable=self.url_var, width=42)
-        url_entry.grid(row=2, column=1, sticky="we", pady=3)
+        url_entry.grid(row=row, column=1, sticky="we", pady=3)
+        row += 1
         ttk.Label(
             body,
-            text="z. B. http://192.168.1.20:8080 (oder https://… hinter Caddy)",
-        ).grid(row=3, column=1, sticky="w")
+            text=tr("z. B. http://192.168.1.20:8080 (oder https://… hinter Caddy)"),
+        ).grid(row=row, column=1, sticky="w")
+        row += 1
 
         ttk.Separator(body, orient="horizontal").grid(
-            row=4, column=0, columnspan=2, sticky="we", pady=(12, 8)
+            row=row, column=0, columnspan=2, sticky="we", pady=(12, 8)
         )
-        ttk.Label(body, text="Benutzername").grid(row=5, column=0, sticky="w", pady=3)
+        row += 1
+        ttk.Label(body, text=tr("Benutzername")).grid(row=row, column=0, sticky="w", pady=3)
         self.user_entry = ttk.Entry(body, textvariable=self.user_var, width=42)
-        self.user_entry.grid(row=5, column=1, sticky="we", pady=3)
+        self.user_entry.grid(row=row, column=1, sticky="we", pady=3)
+        row += 1
 
-        ttk.Label(body, text="Passwort").grid(row=6, column=0, sticky="w", pady=3)
+        ttk.Label(body, text=tr("Passwort")).grid(row=row, column=0, sticky="w", pady=3)
         self.password_entry = ttk.Entry(
             body, textvariable=self.password_var, width=42, show="•"
         )
-        self.password_entry.grid(row=6, column=1, sticky="we", pady=3)
+        self.password_entry.grid(row=row, column=1, sticky="we", pady=3)
+        row += 1
 
-        ttk.Label(body, text="2FA-Code").grid(row=7, column=0, sticky="w", pady=3)
-        self.totp_entry = ttk.Entry(
-            body, textvariable=self.totp_var, width=42
-        )
-        self.totp_entry.grid(row=7, column=1, sticky="we", pady=3)
+        ttk.Label(body, text=tr("2FA-Code")).grid(row=row, column=0, sticky="w", pady=3)
+        self.totp_entry = ttk.Entry(body, textvariable=self.totp_var, width=42)
+        self.totp_entry.grid(row=row, column=1, sticky="we", pady=3)
+        row += 1
         ttk.Label(
             body,
-            text=(
+            text=tr(
                 "Der Client meldet sich mit einem Benutzerkonto an. Optional: nur bei "
                 "aktivierter 2FA nötig (6-stelliger Code aus der Authenticator-App). "
                 "Passwort und Code werden nicht gespeichert – nur die Sitzung."
             ),
             wraplength=520,
             justify="left",
-        ).grid(row=9, column=0, columnspan=2, sticky="w")
+        ).grid(row=row, column=0, columnspan=2, sticky="w")
+        row += 1
 
         # TLS: nur bei eigenem Server-Zertifikat nötig (öffentliche Zertifikate
         # vertraut der Client über den System-Speicher).
-        ttk.Label(body, text="CA-Datei").grid(row=10, column=0, sticky="w", pady=(10, 3))
+        ttk.Label(body, text=tr("CA-Datei")).grid(
+            row=row, column=0, sticky="w", pady=(10, 3)
+        )
         ca_row = ttk.Frame(body)
-        ca_row.grid(row=10, column=1, sticky="we", pady=(10, 3))
+        ca_row.grid(row=row, column=1, sticky="we", pady=(10, 3))
         self.ca_entry = ttk.Entry(ca_row, textvariable=self.ca_var)
         self.ca_entry.pack(side="left", fill="x", expand=True)
         self.ca_button = ttk.Button(
-            ca_row, text="Datei wählen …", width=14, command=self._choose_ca
+            ca_row, text=tr("Datei wählen …"), width=14, command=self._choose_ca
         )
         self.ca_button.pack(side="left", padx=(6, 0))
+        row += 1
         ttk.Label(
             body,
-            text=(
+            text=tr(
                 "Optional: leer = öffentliche Zertifikate (System-Speicher). Nur bei "
                 "eigener CA eintragen (smemo-ca.crt oder Kombi-Bundle)."
             ),
             wraplength=420,
             justify="left",
-        ).grid(row=11, column=1, sticky="w")
+        ).grid(row=row, column=1, sticky="w")
+        row += 1
+
+        # Darstellung: Sprache und Design der Oberfläche.
+        ttk.Separator(body, orient="horizontal").grid(
+            row=row, column=0, columnspan=2, sticky="we", pady=(12, 6)
+        )
+        row += 1
+        ttk.Label(body, text=tr("Darstellung"), font=("Segoe UI Semibold", 11)).grid(
+            row=row, column=0, columnspan=2, sticky="w"
+        )
+        row += 1
+        ttk.Label(body, text=tr("Oberflächensprache")).grid(
+            row=row, column=0, sticky="w", pady=3
+        )
+        appearance_row = ttk.Frame(body)
+        appearance_row.grid(row=row, column=1, sticky="w", pady=3)
+        ttk.Combobox(
+            appearance_row,
+            textvariable=self.language_var,
+            values=UI_LANGUAGE_LABELS,
+            state="readonly",
+            width=14,
+        ).pack(side="left")
+        ttk.Label(appearance_row, text=tr("Design")).pack(side="left", padx=(12, 4))
+        ttk.Combobox(
+            appearance_row,
+            textvariable=self.theme_var,
+            values=theme_labels(),
+            state="readonly",
+            width=12,
+        ).pack(side="left")
+        row += 1
 
         self.encrypt_check = ttk.Checkbutton(
             body,
-            text="Lokale Aufnahmen verschlüsseln (AES-256-GCM)",
+            text=tr("Lokale Aufnahmen verschlüsseln (AES-256-GCM)"),
             variable=self.encrypt_var,
         )
-        self.encrypt_check.grid(row=12, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.encrypt_check.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        row += 1
         ttk.Label(
             body,
-            text=(
-                "Empfohlen auf geteilten Geräten. Die Wiedergabe ist dann nur über "
+            text=tr(
+                "Empfohlen auf geteilten Geräten. Beim Aktivieren werden vorhandene "
+                "Aufnahmen verschlüsselt, beim Deaktivieren entschlüsselt – jeweils nach "
+                "Rückfrage. Die Wiedergabe verschlüsselter Aufnahmen ist dann nur über "
                 "„smemo-client recordings open <datei>“ möglich."
             ),
             wraplength=520,
             justify="left",
-        ).grid(row=13, column=0, columnspan=2, sticky="w")
+        ).grid(row=row, column=0, columnspan=2, sticky="w")
+        row += 1
 
         # App-Sperre: schützt die gespeicherte Sitzung beim Start und nach
         # Inaktivität. Änderungen hier werden mit dem Passwort bestätigt.
         ttk.Separator(body, orient="horizontal").grid(
-            row=14, column=0, columnspan=2, sticky="we", pady=(12, 6)
+            row=row, column=0, columnspan=2, sticky="we", pady=(12, 6)
         )
-        ttk.Label(body, text="App-Sperre", font=("Segoe UI Semibold", 11)).grid(
-            row=15, column=0, columnspan=2, sticky="w"
+        row += 1
+        ttk.Label(body, text=tr("App-Sperre"), font=("Segoe UI Semibold", 11)).grid(
+            row=row, column=0, columnspan=2, sticky="w"
         )
+        row += 1
         ttk.Checkbutton(
             body,
-            text="Beim Start und nach Inaktivität sperren (empfohlen)",
+            text=tr("Beim Start und nach Inaktivität sperren (empfohlen)"),
             variable=self.lock_var,
-        ).grid(row=16, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        row += 1
         ttk.Label(
             body,
-            text=(
+            text=tr(
                 "Nach 4 Stunden ohne Aktivität wird gesperrt; eine laufende Aufnahme "
                 "läuft im Hintergrund weiter. Entsperrt wird mit dem Passwort oder – "
                 "falls gesetzt – mit der PIN. Änderungen werden mit dem Passwort oder – "
@@ -357,57 +457,88 @@ class RecorderSetupDialog:
             ),
             wraplength=520,
             justify="left",
-        ).grid(row=17, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        row += 1
 
         self.pin_state_label = ttk.Label(
             body,
             text=(
-                "Aktuell: PIN gesetzt."
+                tr("Aktuell: PIN gesetzt.")
                 if self._lock_current.pin_set
-                else "Aktuell: keine PIN gesetzt."
+                else tr("Aktuell: keine PIN gesetzt.")
             ),
             wraplength=520,
             justify="left",
         )
-        self.pin_state_label.grid(row=18, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.pin_state_label.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        row += 1
 
-        ttk.Label(body, text="PIN (optional, min. 6 Ziffern)").grid(
-            row=19, column=0, sticky="w", pady=(6, 2)
+        ttk.Label(body, text=tr("PIN (optional, min. 6 Ziffern)")).grid(
+            row=row, column=0, sticky="w", pady=(6, 2)
         )
         self.pin_entry = ttk.Entry(body, textvariable=self.pin_var, show="•", width=42)
-        self.pin_entry.grid(row=19, column=1, sticky="we", pady=(6, 2))
-        ttk.Label(body, text="PIN wiederholen").grid(row=20, column=0, sticky="w", pady=2)
-        ttk.Entry(body, textvariable=self.pin_confirm_var, show="•", width=42).grid(
-            row=20, column=1, sticky="we", pady=2
+        self.pin_entry.grid(row=row, column=1, sticky="we", pady=(6, 2))
+        row += 1
+        ttk.Label(body, text=tr("PIN wiederholen")).grid(
+            row=row, column=0, sticky="w", pady=2
         )
+        ttk.Entry(body, textvariable=self.pin_confirm_var, show="•", width=42).grid(
+            row=row, column=1, sticky="we", pady=2
+        )
+        row += 1
         ttk.Checkbutton(
-            body, text="PIN entfernen", variable=self.clear_pin_var
-        ).grid(row=21, column=0, columnspan=2, sticky="w", pady=(2, 0))
+            body, text=tr("PIN entfernen"), variable=self.clear_pin_var
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        row += 1
 
         self.status = ttk.Label(body, text="", wraplength=520, justify="left")
-        self.status.grid(row=22, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.status.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        row += 1
+        # Fortschritt für das Verschlüsseln/Entschlüsseln vorhandener Aufnahmen.
+        self.progress = ttk.Progressbar(
+            body, mode="determinate", maximum=100, length=520
+        )
+        self.progress.grid(row=row, column=0, columnspan=2, sticky="we", pady=(6, 0))
+        self.progress.grid_remove()
+        row += 1
+        self.batch_cancel_button = ttk.Button(
+            body, text=tr("Abbrechen"), command=self._cancel_batch
+        )
+        self.batch_cancel_button.grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(4, 0)
+        )
+        self.batch_cancel_button.grid_remove()
+        row += 1
 
         hint = {
-            "env": "Hinweis: Diese Instanz wurde vom Launcher gestartet – dort gesetzte "
-            "Werte (SMEMO_API/SMEMO_USER) haben Vorrang.",
-            "file": f"Gespeichert in {self.config_file}",
+            "env": tr(
+                "Hinweis: Diese Instanz wurde vom Launcher gestartet – dort gesetzte "
+                "Werte (SMEMO_API/SMEMO_USER) haben Vorrang."
+            ),
+            "file": tr("Gespeichert in {path}").format(path=self.config_file),
         }.get(source, "")
         if hint:
             ttk.Label(body, text=hint, wraplength=520, justify="left").grid(
-                row=23, column=0, columnspan=2, sticky="w", pady=(6, 0)
+                row=row, column=0, columnspan=2, sticky="w", pady=(6, 0)
             )
+            row += 1
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=24, column=0, columnspan=2, sticky="e", pady=(16, 0))
-        self.test_button = ttk.Button(buttons, text="Verbindung testen", command=self._test)
+        buttons.grid(row=row, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        self.test_button = ttk.Button(
+            buttons, text=tr("Verbindung testen"), command=self._test
+        )
         self.test_button.pack(side="left", padx=(0, 8))
-        self.save_button = ttk.Button(buttons, text="Speichern", command=self._save)
+        self.save_button = ttk.Button(buttons, text=tr("Speichern"), command=self._save)
         self.save_button.pack(side="left", padx=(0, 8))
         self.device_button = ttk.Button(
-            buttons, text="Mit Geräte-Code anmelden", command=self._device_login
+            buttons, text=tr("Mit Geräte-Code anmelden"), command=self._device_login
         )
         self.device_button.pack(side="left", padx=(0, 8))
-        ttk.Button(buttons, text="Abbrechen", command=self._cancel).pack(side="left")
+        self.cancel_button = ttk.Button(
+            buttons, text=tr("Abbrechen"), command=self._cancel
+        )
+        self.cancel_button.pack(side="left")
 
         dialog.protocol("WM_DELETE_WINDOW", self._cancel)
         dialog.bind("<Return>", lambda _event: self._save())
@@ -432,7 +563,12 @@ class RecorderSetupDialog:
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
-        for button in (self.test_button, self.save_button, self.device_button):
+        for button in (
+            self.test_button,
+            self.save_button,
+            self.device_button,
+            self.cancel_button,
+        ):
             button.configure(state=state)
 
     def _values(self) -> dict[str, str]:
@@ -466,11 +602,11 @@ class RecorderSetupDialog:
         try:
             chosen = filedialog.askopenfilename(
                 parent=self._dialog,
-                title="CA-Datei wählen (smemo-ca.crt oder Kombi-Bundle)",
+                title=tr("CA-Datei wählen (smemo-ca.crt oder Kombi-Bundle)"),
                 initialdir=str(start) if start and start.is_dir() else None,
                 filetypes=[
-                    ("Zertifikat/Bundle", "*.crt *.pem *.cer"),
-                    ("Alle Dateien", "*.*"),
+                    (tr("Zertifikat/Bundle"), "*.crt *.pem *.cer"),
+                    (tr("Alle Dateien"), "*.*"),
                 ],
             )
         except tk.TclError:  # pragma: no cover - ohne Display
@@ -487,7 +623,7 @@ class RecorderSetupDialog:
         if self._busy:
             return
         self._set_busy(True)
-        self._set_status("prüfe …")
+        self._set_status(tr("prüfe …"))
         self._queue.clear()
         threading.Thread(
             target=lambda: self._queue.append(work()), daemon=True
@@ -570,7 +706,9 @@ class RecorderSetupDialog:
                 config_file=self.config_file,
             )
         except OSError as exc:
-            self._set_status(f"Nicht gespeichert: {exc}", "bad")
+            self._set_status(
+                tr("Nicht gespeichert: {error}").format(error=exc), "bad"
+            )
             return
         self.result = result
         self._dialog.destroy()
@@ -600,11 +738,24 @@ class RecorderSetupDialog:
         # „Mit Geräte-Code anmelden“ (Browser-Anmeldung).
         if lock_changed and not values["password"]:
             self._set_status(
-                "Sperr-Einstellungen ändern: bitte das Passwort eingeben oder "
-                "„Mit Geräte-Code anmelden“ verwenden (passwortlose Konten).",
+                tr(
+                    "Sperr-Einstellungen ändern: bitte das Passwort eingeben oder "
+                    "„Mit Geräte-Code anmelden“ verwenden (passwortlose Konten)."
+                ),
                 "bad",
             )
             return
+
+        # Verschlüsselung umgeschaltet? Dann erst alle vorhandenen Aufnahmen
+        # umstellen (nach Rückfrage). Bei Abbruch bleibt die Einstellung wie sie
+        # war – die übrigen Änderungen werden trotzdem gespeichert.
+        if self._maybe_convert_recordings():
+            values["encrypt_recordings"] = bool(self.encrypt_var.get())
+        else:
+            self.encrypt_var.set(self._encrypt_current)
+            values["encrypt_recordings"] = self._encrypt_current
+        # Darstellung (Sprache/Design) speichern – gilt auch ohne neue Verbindung.
+        self._save_appearance()
 
         def work() -> tuple[str, Any]:
             try:
@@ -621,10 +772,143 @@ class RecorderSetupDialog:
                     config_file=self.config_file,
                 )
             except OSError as exc:
-                return "save", (None, f"Nicht gespeichert: {exc}")
+                return "save", (
+                    None,
+                    tr("Nicht gespeichert: {error}").format(error=exc),
+                )
             return "save", (config, "")
 
         self._run(work)
+
+    def _save_appearance(self) -> None:
+        """Sprache/Design in die GUI-Einstellungen schreiben (Datei ergänzen)."""
+        if self.preferences_path is None:
+            return
+        language = UI_LANGUAGE_CODES.get(
+            self.language_var.get().strip(), get_language()
+        )
+        theme = next(
+            (
+                code
+                for code, label in self._theme_label_by_code.items()
+                if label == self.theme_var.get().strip()
+            ),
+            "system",
+        )
+        prefs = load_preferences(self.preferences_path)
+        prefs["language"] = language
+        prefs["theme"] = theme
+        save_preferences(self.preferences_path, prefs)
+
+    def _maybe_convert_recordings(self) -> bool:
+        """Vorhandene Aufnahmen umstellen, wenn die Verschlüsselung wechselt.
+
+        ``True`` = fortfahren (Einstellung übernehmen), ``False`` = Abbruch
+        (Einstellung unverändert lassen).
+        """
+        enable = bool(self.encrypt_var.get())
+        if enable == self._encrypt_current:
+            return True
+        if self.recordings_path is None:
+            return True
+        files = recording_files(self.recordings_path)
+        pending = [item for item in files if is_sealed(item) != enable]
+        if not pending:
+            self._set_status(
+                tr(
+                    "Keine vorhandenen Aufnahmen gefunden – die Einstellung gilt ab "
+                    "der nächsten Aufnahme."
+                )
+            )
+            self._encrypt_current = enable
+            return True
+        if enable:
+            template = tr(
+                "Vorhandene Aufnahmen jetzt verschlüsseln?\n\n{count} Datei(en) in:\n"
+                "{directory}\n\nDas kann einige Zeit dauern. Bei Abbruch wird die "
+                "Einstellung nicht geändert."
+            )
+            title = tr("Aufnahmen verschlüsseln")
+        else:
+            template = tr(
+                "Vorhandene Aufnahmen jetzt entschlüsseln?\n\n{count} Datei(en) in:\n"
+                "{directory}\n\nDas kann einige Zeit dauern. Bei Abbruch wird die "
+                "Einstellung nicht geändert."
+            )
+            title = tr("Aufnahmen entschlüsseln")
+        if not messagebox.askyesno(
+            title,
+            template.format(count=len(pending), directory=self.recordings_path),
+            parent=self._dialog,
+        ):
+            self._set_status(
+                tr("Verschlüsselung abgebrochen – Einstellung nicht geändert.")
+                if enable
+                else tr("Entschlüsselung abgebrochen – Einstellung nicht geändert.")
+            )
+            return False
+        ok = self._run_crypto_batch(pending, enable=enable)
+        if ok:
+            self._encrypt_current = enable
+        return ok
+
+    def _run_crypto_batch(self, paths: list[Path], *, enable: bool) -> bool:
+        """Dateien einzeln versiegeln/öffnen – mit Fortschritt und Abbruch."""
+        self._batch_cancel = False
+        action = seal_file if enable else unseal_file
+        total = len(paths)
+        done = 0
+        self.progress.configure(value=0)
+        self.progress.grid()
+        self.batch_cancel_button.grid()
+        self._set_busy(True)
+        try:
+            for path in paths:
+                if self._batch_cancel:
+                    self._set_status(
+                        tr("Verschlüsselung abgebrochen – Einstellung nicht geändert.")
+                        if enable
+                        else tr(
+                            "Entschlüsselung abgebrochen – Einstellung nicht geändert."
+                        ),
+                        "bad",
+                    )
+                    return False
+                try:
+                    action(path, config_file=self.config_file)
+                except (OSError, RecordingCryptoError) as exc:
+                    template = (
+                        tr("Verschlüsselung fehlgeschlagen: {error}")
+                        if enable
+                        else tr("Entschlüsselung fehlgeschlagen: {error}")
+                    )
+                    self._set_status(template.format(error=exc), "bad")
+                    return False
+                done += 1
+                self.progress.configure(value=int(done / total * 100))
+                template = (
+                    tr("Verschlüssele {done}/{total} …")
+                    if enable
+                    else tr("Entschlüssele {done}/{total} …")
+                )
+                self._set_status(template.format(done=done, total=total))
+                # Ereignisse abarbeiten: Fortschritt zeichnen, Abbrechen annehmen.
+                self._dialog.update()
+        finally:
+            self.progress.grid_remove()
+            self.batch_cancel_button.grid_remove()
+            self._set_busy(False)
+        template = (
+            tr("{count} Datei(en) verschlüsselt.")
+            if enable
+            else tr("{count} Datei(en) entschlüsselt.")
+        )
+        self._set_status(template.format(count=done), "ok")
+        return True
+
+    def _cancel_batch(self) -> None:
+        """Laufenden Massenlauf abbrechen (Einstellung bleibt unverändert)."""
+        self._batch_cancel = True
 
     def _clear_topmost(self) -> None:
         """``-topmost`` nach dem ersten Zeichnen zurücknehmen (Fenster weg?)."""
@@ -635,6 +919,11 @@ class RecorderSetupDialog:
             pass
 
     def _cancel(self) -> None:
+        # Läuft gerade ein Verschlüsselungs-Massenlauf, wird er abgebrochen –
+        # der Dialog bleibt offen, bis der Lauf beendet ist.
+        if self._busy:
+            self._batch_cancel = True
+            return
         if self._job is not None:
             try:
                 self._dialog.after_cancel(self._job)

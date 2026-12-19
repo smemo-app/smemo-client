@@ -78,6 +78,10 @@ umgezogen.
 („Lokale Aufnahmen verschlüsseln?“), unbeaufsichtigt über
 `SMEMO_ENCRYPT_RECORDINGS=1|0` bzw. `-EncryptRecordings`/`-NoEncryptRecordings`.
 Danach entscheidet die Einstellung im Programm (Häkchen im Einrichtungsdialog).
+Wird das Häkchen umgestellt, werden **vorhandene** Aufnahmen mit umgestellt
+(aktivieren = verschlüsseln, deaktivieren = entschlüsseln) – mit Rückfrage und
+Fortschrittsbalken. Bricht man die Rückfrage ab, bleibt die Einstellung
+unverändert.
 
 ```powershell
 smemo-client recordings encryption on     # einschalten (gilt für neue Aufnahmen)
@@ -185,7 +189,13 @@ Ausgänge und Anwendungen und ist **ausschließlich zum Aufnehmen** da:
   werden gemischt, Mikrofon und System/Programm bleiben getrennte Spuren,
 * **Pegelanzeige** je Quelle als runder Balken mit Spitzenhalter und dB-Wert
   (Vorhören im Leerlauf, live während der Aufnahme),
-* **Start / Pause / Stopp** inklusive Titel, Sprache, Sprecherzahl und Live-Vorschau,
+* **Start / Pause / Stopp** inklusive Titel, Sprache, Sprecherzahl und Live-Vorschau.
+  Während der Aufnahme sind Titel, Sprache und Sprecher gesperrt (nicht änderbar),
+* **Quellen werden gemerkt:** Mikrofon, Ausgang und Programm bleiben über den
+  Neustart erhalten. Ein Programm, das gerade nicht läuft, wird als
+  „nicht verfügbar“ angezeigt; „Apps ↻“/„Geräte ↻“ prüfen neu und übernehmen es,
+  sobald es wieder da ist,
+* **Protokoll** unten ist standardmäßig eingeklappt und per Knopf aufklappbar,
 * **Konto (online)** (Knopf im Kopfbereich): öffnet die Konto-Seite `/users` im
   Browser. Konto, Passwort, 2FA und Anmeldeverlauf gibt es **nur noch online** –
   dieselben Funktionen wie in der Web-App,
@@ -198,7 +208,9 @@ Ausgänge und Anwendungen und ist **ausschließlich zum Aufnehmen** da:
   dem Passwort oder – bei passwortlosen Konten – über die Browser-Anmeldung
   (Geräte-Code) bestätigt und liegt in der geschützten Ablage – sie lässt sich
   **nicht** über `recorder.json` umgehen,
-* helles/dunkles Design: `SMEMO_GUI_THEME=dark`.
+* **Darstellung** unter **Einstellungen**: Oberflächensprache (Deutsch/Englisch)
+  und Design (System/Hell/Dunkel). „System“ folgt dem Betriebssystem; zusätzlich
+  lässt sich das Design zum Start mit `SMEMO_GUI_THEME=dark|light` erzwingen.
 
 > **Hinweis:** Chat und Aufnahmen-Verwaltung laufen **nur im Browser**. Für ein
 > passwortloses Konto (Passkey) meldet sich die App über einen **Geräte-Code**

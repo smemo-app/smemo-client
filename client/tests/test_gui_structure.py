@@ -62,3 +62,42 @@ def test_workers_never_touch_tk_variables() -> None:
         end = source.find("\n    def ", start + 1)
         block = source[start : end if end != -1 else len(source)]
         assert "_var.get()" not in block, f"{name}: Tk-Variable im Worker gelesen"
+
+
+def test_source_entry_roundtrip_marks_apps_unavailable() -> None:
+    """Programme werden über den Namen gemerkt – die PID wird neu gesucht."""
+    from smemo_client.gui import SourceEntry
+
+    entry = SourceEntry(
+        kind="app",
+        device_id="1234",
+        name="Teams (Teams.exe)",
+        app_name="Teams.exe",
+    )
+    raw = entry.as_dict()
+    assert raw["app_name"] == "Teams.exe"
+    assert raw["device_id"] == "1234"
+    restored = SourceEntry.from_dict(raw)
+    assert restored is not None
+    assert restored.kind == "app"
+    assert restored.device_id is None
+    assert restored.available is False
+    assert restored.app_name == "Teams.exe"
+
+
+def test_source_entry_identity_is_stable_across_pids() -> None:
+    from smemo_client.gui import SourceEntry
+
+    first = SourceEntry(kind="app", device_id="1", name="X", app_name="x.exe")
+    second = SourceEntry(kind="app", device_id="2", name="X", app_name="x.exe")
+    assert first.key == second.key
+    assert first.meter_key == "app:1"
+    assert second.meter_key == "app:2"
+
+
+def test_source_entry_rejects_bad_input() -> None:
+    from smemo_client.gui import SourceEntry
+
+    assert SourceEntry.from_dict({"kind": "unbekannt", "name": "x"}) is None
+    assert SourceEntry.from_dict({"kind": "mic", "name": ""}) is None
+    assert SourceEntry.from_dict("kein dict") is None

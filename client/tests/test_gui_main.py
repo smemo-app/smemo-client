@@ -41,7 +41,9 @@ def environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setenv("SMEMO_RECORDER_CONFIG", str(tmp_path / "recorder.json"))
 
     class FakeDialog:
-        def __init__(self, root, *, config, config_file, first_run=False) -> None:
+        def __init__(
+            self, root, *, config, config_file, first_run=False, **kwargs
+        ) -> None:
             self.config = config
             self.config_file = config_file
             self.first_run = first_run

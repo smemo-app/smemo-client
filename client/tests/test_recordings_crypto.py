@@ -67,3 +67,26 @@ def test_plain_file_is_not_opened(tmp_path: Path) -> None:
     source = _sample(tmp_path)
     with pytest.raises(rc.RecordingCryptoError):
         rc.open_file(source, config_file=tmp_path / "recorder.json")
+
+
+def test_unseal_file_roundtrip_in_place(tmp_path: Path) -> None:
+    config = tmp_path / "recorder.json"
+    source = _sample(tmp_path)
+    original = source.read_bytes()
+    rc.seal_file(source, config_file=config)
+    assert rc.is_sealed(source)
+    assert rc.unseal_file(source, config_file=config) is True
+    assert not rc.is_sealed(source)
+    assert source.read_bytes() == original
+    # Ein zweiter Aufruf hat nichts mehr zu tun.
+    assert rc.unseal_file(source, config_file=config) is False
+
+
+def test_recording_files_lists_wav_and_pcm(tmp_path: Path) -> None:
+    (tmp_path / "unterordner").mkdir()
+    a = _sample(tmp_path, "a.wav")
+    b = _sample(tmp_path / "unterordner", "b.pcm")
+    _sample(tmp_path, "notiz.txt")
+    found = rc.recording_files(tmp_path)
+    assert set(found) == {a, b}
+    assert rc.recording_files(tmp_path / "fehlt") == []

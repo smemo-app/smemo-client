@@ -27,6 +27,7 @@ from tkinter import ttk
 from typing import Any, Callable
 
 from .api import SmemoApiClient
+from .i18n import tr
 from .settings import RecorderConfig, save_config
 
 ApiFactory = Callable[..., SmemoApiClient]
@@ -115,7 +116,9 @@ class DeviceLoginRunner:
             if status == "approved":
                 token = str(result.get("token") or "")
                 if not token:
-                    self.events.put(("error", "Anmeldung lieferte keine Sitzung."))
+                    self.events.put(
+                        ("error", tr("Anmeldung lieferte keine Sitzung."))
+                    )
                     return
                 self.events.put(("approved", (result.get("user") or {}, token)))
                 return
@@ -159,7 +162,7 @@ class DeviceLoginDialog:
     def _build(self, root: tk.Tk) -> None:
         dialog = tk.Toplevel(root)
         self._dialog = dialog
-        dialog.title("Smemo Aufnahme – mit Geräte-Code anmelden")
+        dialog.title(tr("Smemo Aufnahme – mit Geräte-Code anmelden"))
         dialog.resizable(False, False)
         if root.winfo_viewable():
             try:
@@ -171,12 +174,12 @@ class DeviceLoginDialog:
         body.pack(fill="both", expand=True)
         ttk.Label(
             body,
-            text="Mit Geräte-Code anmelden",
+            text=tr("Mit Geräte-Code anmelden"),
             font=("Segoe UI Semibold", 14),
         ).pack(anchor="w")
         ttk.Label(
             body,
-            text=(
+            text=tr(
                 "Im Browser anmelden (Passkey oder Passwort) und den Code dort "
                 "bestätigen. Die App erhält danach automatisch die Sitzung."
             ),
@@ -192,20 +195,22 @@ class DeviceLoginDialog:
         self.url_label = ttk.Label(body, text="", wraplength=420, justify="left")
         self.url_label.pack(anchor="w")
 
-        self.status = ttk.Label(body, text="Code wird erzeugt …", wraplength=420, justify="left")
+        self.status = ttk.Label(
+            body, text=tr("Code wird erzeugt …"), wraplength=420, justify="left"
+        )
         self.status.pack(anchor="w", pady=(10, 0))
 
         buttons = ttk.Frame(body)
         buttons.pack(fill="x", pady=(14, 0))
         self.open_button = ttk.Button(
-            buttons, text="Browser öffnen", command=self._open_browser, state="disabled"
+            buttons, text=tr("Browser öffnen"), command=self._open_browser, state="disabled"
         )
         self.open_button.pack(side="left")
         self.retry_button = ttk.Button(
-            buttons, text="Neu starten", command=self._restart, state="disabled"
+            buttons, text=tr("Neu starten"), command=self._restart, state="disabled"
         )
         self.retry_button.pack(side="left", padx=(8, 0))
-        ttk.Button(buttons, text="Abbrechen", command=self._cancel).pack(side="right")
+        ttk.Button(buttons, text=tr("Abbrechen"), command=self._cancel).pack(side="right")
 
         dialog.protocol("WM_DELETE_WINDOW", self._cancel)
         dialog.bind("<Escape>", lambda _event: self._cancel())
@@ -228,8 +233,10 @@ class DeviceLoginDialog:
         self.url_label.configure(text="")
         self.open_button.configure(state="disabled")
         self.retry_button.configure(state="disabled")
-        self._set_status("Code wird erzeugt …")
-        self._runner = DeviceLoginRunner(self.config, api_factory=self.api_factory)
+        self._set_status(tr("Code wird erzeugt …"))
+        self._runner = DeviceLoginRunner(
+            self.config, api_factory=self.api_factory, client_name=tr("Smemo Aufnahme")
+        )
         self._runner.start()
         self._job = self._dialog.after(200, self._poll)
 
@@ -246,7 +253,9 @@ class DeviceLoginDialog:
         try:
             webbrowser.open(target)
         except Exception:  # noqa: BLE001 - Browser ist optional
-            self._set_status(f"Bitte manuell öffnen: {target}", bad=True)
+            self._set_status(
+                tr("Bitte manuell öffnen: {target}").format(target=target), bad=True
+            )
 
     def _poll(self) -> None:
         self._job = None
@@ -264,7 +273,7 @@ class DeviceLoginDialog:
             target = info.verification_uri_complete or info.verification_uri
             self.url_label.configure(text=target)
             self.open_button.configure(state="normal")
-            self._set_status("Warte auf Bestätigung im Browser …")
+            self._set_status(tr("Warte auf Bestätigung im Browser …"))
             self._open_browser()
             self._job = self._dialog.after(200, self._poll)
             return
@@ -275,13 +284,16 @@ class DeviceLoginDialog:
             try:
                 save_config(updated, self.config_file)
             except OSError as exc:
-                self._set_status(f"Angemeldet, aber nicht gespeichert: {exc}", bad=True)
+                self._set_status(
+                    tr("Angemeldet, aber nicht gespeichert: {error}").format(error=exc),
+                    bad=True,
+                )
             self._result = updated
             self._dialog.destroy()
             return
         messages = {
-            "denied": "Im Browser abgelehnt – bitte erneut versuchen.",
-            "expired": "Der Code ist abgelaufen – bitte neu starten.",
+            "denied": tr("Im Browser abgelehnt – bitte erneut versuchen."),
+            "expired": tr("Der Code ist abgelaufen – bitte neu starten."),
         }
         self.retry_button.configure(state="normal")
         self.open_button.configure(state="disabled")

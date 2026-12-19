@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import secretstore
+from .i18n import tr
 
 #: Voreingestellte Zeit ohne Aktivität bis zur Sperre (4 Stunden).
 DEFAULT_IDLE_SECONDS = 4 * 60 * 60
@@ -136,11 +137,15 @@ def validate_pin(pin: str) -> str:
     """PIN prüfen (nur Ziffern, mindestens :data:`MIN_PIN_LENGTH`)."""
     text = (pin or "").strip()
     if not text:
-        raise ValueError("Bitte eine PIN eingeben.")
+        raise ValueError(tr("Bitte eine PIN eingeben."))
     if not text.isdigit():
-        raise ValueError("Die PIN darf nur Ziffern enthalten.")
+        raise ValueError(tr("Die PIN darf nur Ziffern enthalten."))
     if len(text) < MIN_PIN_LENGTH:
-        raise ValueError(f"Die PIN muss mindestens {MIN_PIN_LENGTH} Ziffern haben.")
+        raise ValueError(
+            tr("Die PIN muss mindestens {length} Ziffern haben.").format(
+                length=MIN_PIN_LENGTH
+            )
+        )
     return text
 
 
@@ -169,7 +174,7 @@ def build_lock_settings(
     if not text:
         return settings
     if text != (pin_confirm or "").strip():
-        raise ValueError("Die beiden PIN-Eingaben stimmen nicht überein.")
+        raise ValueError(tr("Die beiden PIN-Eingaben stimmen nicht überein."))
     return replace(settings, pin_hash=hash_pin(validate_pin(text)))
 
 
