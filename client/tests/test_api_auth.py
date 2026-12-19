@@ -216,3 +216,34 @@ def test_login_webauthn_required_explains_hardware_key(
     with pytest.raises(SmemoApiError) as excinfo:
         api.login("admin", "geheim")
     assert "Hardware-Schlüssel" in str(excinfo.value)
+
+
+def test_login_with_recovery_payloads() -> None:
+    api = SmemoApiClient("http://smemo.example.org")
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def post_public(path: str, payload: dict[str, object]) -> tuple[dict[str, object], str]:
+        calls.append((path, payload))
+        return ({"ok": True, "user": {"username": payload["username"]}}, "sitzung-1")
+
+    api._post_public = post_public  # type: ignore[method-assign]
+    api.login_with_recovery("anna", "AB12-CD34-EF56")
+    api.login_with_recovery("anna", "AB12-CD34-EF56", password="geheim")
+
+    assert calls == [
+        ("/api/auth/login/recovery", {"username": "anna", "code": "AB12-CD34-EF56"}),
+        (
+            "/api/auth/login/recovery",
+            {"username": "anna", "code": "AB12-CD34-EF56", "password": "geheim"},
+        ),
+    ]
+    assert api.session_token == "sitzung-1"
+
+
+def test_login_with_recovery_needs_password_message() -> None:
+    api = SmemoApiClient("http://smemo.example.org")
+    api._post_public = lambda path, payload: ({"ok": False, "next": "password"}, "")  # type: ignore[method-assign]
+
+    with pytest.raises(SmemoApiError) as excinfo:
+        api.login_with_recovery("anna", "AB12-CD34-EF56")
+    assert "Passwort" in str(excinfo.value)

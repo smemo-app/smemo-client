@@ -60,6 +60,7 @@ def build_config(
     username: str = "",
     password: str = "",
     totp: str = "",
+    recovery_code: str = "",
     ca_bundle: str = "",
     encrypt_recordings: bool = False,
     session_token: str = "",
@@ -75,12 +76,15 @@ def build_config(
     einer PEM-Datei (nur bei eigenem Server-Zertifikat nötig).
     ``encrypt_recordings`` verschlüsselt künftige lokale Aufnahmen. ``totp`` ist
     der optionale 6-stellige 2FA-Code (nur bei aktivierter
-    Zwei-Faktor-Authentifizierung des Benutzerkontos).
+    Zwei-Faktor-Authentifizierung des Benutzerkontos). ``recovery_code`` ist der
+    Notfallzugang – für **passwortlose** Konten der einzige Weg (dann ist kein
+    Passwort nötig); für Konten mit Passwort wird es zusätzlich verlangt.
     """
     address = normalize_server_url(url)
     username = (username or "").strip()
     password = password or ""
     totp = (totp or "").strip()
+    recovery_code = (recovery_code or "").strip()
     existing_session = (session_token or "").strip()
     ca_bundle = _checked_ca_bundle(ca_bundle)
     if not username:
@@ -93,6 +97,24 @@ def build_config(
             url=address,
             username=username,
             session_token=existing_session,
+            ca_bundle=ca_bundle,
+            encrypt_recordings=bool(encrypt_recordings),
+            source="file",
+        )
+    if recovery_code:
+        # Notfallzugang: passwortlose Konten brauchen kein Passwort.
+        api = _client(api_factory, address, ca_bundle=ca_bundle)
+        try:
+            api.login_with_recovery(username, recovery_code, password=password or None)
+            session_token = api.session_token
+        except SmemoApiError as exc:
+            raise ValueError(f"Anmeldung fehlgeschlagen: {exc}") from exc
+        finally:
+            api.close()
+        return RecorderConfig(
+            url=address,
+            username=username,
+            session_token=session_token,
             ca_bundle=ca_bundle,
             encrypt_recordings=bool(encrypt_recordings),
             source="file",
@@ -179,6 +201,7 @@ class RecorderSetupDialog:
         self.user_var = tk.StringVar(value=current.username)
         self.password_var = tk.StringVar()
         self.totp_var = tk.StringVar()
+        self.recovery_var = tk.StringVar()
         self.ca_var = tk.StringVar(value=current.ca_bundle)
         self.encrypt_var = tk.BooleanVar(value=bool(current.encrypt_recordings))
         # Beim erneuten Speichern die bestehende Sitzung behalten, wenn weder
@@ -250,22 +273,31 @@ class RecorderSetupDialog:
             body, textvariable=self.totp_var, width=42
         )
         self.totp_entry.grid(row=7, column=1, sticky="we", pady=3)
+        ttk.Label(body, text="Wiederherstellungscode").grid(
+            row=8, column=0, sticky="w", pady=3
+        )
+        self.recovery_entry = ttk.Entry(
+            body, textvariable=self.recovery_var, width=42
+        )
+        self.recovery_entry.grid(row=8, column=1, sticky="we", pady=3)
         ttk.Label(
             body,
             text=(
                 "Der Client meldet sich mit einem Benutzerkonto an. Optional: nur bei "
                 "aktivierter 2FA nötig (6-stelliger Code aus der Authenticator-App). "
-                "Passwort und Code werden nicht gespeichert – nur die Sitzung."
+                "Für passwortlose Konten stattdessen den Wiederherstellungscode "
+                "eintragen (dann ist kein Passwort nötig). Passwort, Code und "
+                "Wiederherstellungscode werden nicht gespeichert – nur die Sitzung."
             ),
             wraplength=520,
             justify="left",
-        ).grid(row=8, column=0, columnspan=2, sticky="w")
+        ).grid(row=9, column=0, columnspan=2, sticky="w")
 
         # TLS: nur bei eigenem Server-Zertifikat nötig (öffentliche Zertifikate
         # vertraut der Client über den System-Speicher).
-        ttk.Label(body, text="CA-Datei").grid(row=9, column=0, sticky="w", pady=(10, 3))
+        ttk.Label(body, text="CA-Datei").grid(row=10, column=0, sticky="w", pady=(10, 3))
         ca_row = ttk.Frame(body)
-        ca_row.grid(row=9, column=1, sticky="we", pady=(10, 3))
+        ca_row.grid(row=10, column=1, sticky="we", pady=(10, 3))
         self.ca_entry = ttk.Entry(ca_row, textvariable=self.ca_var)
         self.ca_entry.pack(side="left", fill="x", expand=True)
         self.ca_button = ttk.Button(
@@ -280,14 +312,14 @@ class RecorderSetupDialog:
             ),
             wraplength=420,
             justify="left",
-        ).grid(row=10, column=1, sticky="w")
+        ).grid(row=11, column=1, sticky="w")
 
         self.encrypt_check = ttk.Checkbutton(
             body,
             text="Lokale Aufnahmen verschlüsseln (AES-256-GCM)",
             variable=self.encrypt_var,
         )
-        self.encrypt_check.grid(row=11, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.encrypt_check.grid(row=12, column=0, columnspan=2, sticky="w", pady=(10, 0))
         ttk.Label(
             body,
             text=(
@@ -296,10 +328,10 @@ class RecorderSetupDialog:
             ),
             wraplength=520,
             justify="left",
-        ).grid(row=12, column=0, columnspan=2, sticky="w")
+        ).grid(row=13, column=0, columnspan=2, sticky="w")
 
         self.status = ttk.Label(body, text="", wraplength=520, justify="left")
-        self.status.grid(row=13, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.status.grid(row=14, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         hint = {
             "env": "Hinweis: Diese Instanz wurde vom Launcher gestartet – dort gesetzte "
@@ -308,11 +340,11 @@ class RecorderSetupDialog:
         }.get(source, "")
         if hint:
             ttk.Label(body, text=hint, wraplength=520, justify="left").grid(
-                row=14, column=0, columnspan=2, sticky="w", pady=(6, 0)
+                row=15, column=0, columnspan=2, sticky="w", pady=(6, 0)
             )
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=15, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        buttons.grid(row=16, column=0, columnspan=2, sticky="e", pady=(16, 0))
         self.test_button = ttk.Button(buttons, text="Verbindung testen", command=self._test)
         self.test_button.pack(side="left", padx=(0, 8))
         self.save_button = ttk.Button(buttons, text="Speichern", command=self._save)
@@ -364,6 +396,7 @@ class RecorderSetupDialog:
             "username": username,
             "password": self.password_var.get(),
             "totp": self.totp_var.get(),
+            "recovery_code": self.recovery_var.get(),
             "ca_bundle": self.ca_var.get(),
             "encrypt_recordings": bool(self.encrypt_var.get()),
             "session_token": session,
