@@ -1,4 +1,4 @@
-"""Client: Tags (ohne Farbe), Favoriten, Ordner (Aufnahmen-Fenster)."""
+"""Client-API: Tags (ohne Farbe), Favoriten, Ordner und Einstellungen."""
 
 from __future__ import annotations
 
@@ -146,24 +146,3 @@ def test_update_preferences_payload(monkeypatch: pytest.MonkeyPatch) -> None:
         "/api/auth/preferences",
         {"json": {"context_latest_limit": 8}},
     )
-
-
-def test_recordings_dialog_exposes_methods() -> None:
-    pytest.importorskip("tkinter")
-    from smemo_client.recordings import RecordingsDialog
-
-    for name in (
-        "_reload",
-        "_render",
-        "_edit_tags",
-        "_save_tags",
-        "_toggle_fav",
-        "_render_folders",
-        "_new_folder",
-        "_new_subfolder",
-        "_rename_folder",
-        "_delete_folder",
-        "_move_checked",
-        "show",
-    ):
-        assert hasattr(RecordingsDialog, name), name

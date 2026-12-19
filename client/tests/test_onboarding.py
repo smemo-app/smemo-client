@@ -14,11 +14,13 @@ if str(CLIENT_ROOT) not in sys.path:
     sys.path.insert(0, str(CLIENT_ROOT))
 
 from smemo_client.api import SmemoApiError  # noqa: E402
+from smemo_client.applock import LockSettings, load_lock_settings  # noqa: E402
 from smemo_client.onboarding import (  # noqa: E402
     build_config,
+    persist_lock_and_config,
     probe_connection,
 )
-from smemo_client.settings import RecorderConfig  # noqa: E402
+from smemo_client.settings import RecorderConfig, load_config  # noqa: E402
 
 
 class FakeApi:
@@ -221,3 +223,39 @@ def test_build_config_uses_existing_session() -> None:
     assert config.username == "anna"
     assert config.session_token == "sitzung-neu"
     assert FakeApi.instances == []
+
+
+def test_persist_lock_and_config_writes_both(tmp_path: Path) -> None:
+    """Konfiguration und geänderte Sperre landen zusammen in der Ablage."""
+    target = tmp_path / "recorder.json"
+    config = RecorderConfig(
+        url="http://server:8080", username="anna", session_token="sitzung-1"
+    )
+    lock = LockSettings(enabled=False)
+
+    persist_lock_and_config(config, lock=lock, lock_changed=True, config_file=target)
+
+    assert load_config(target).session_token == "sitzung-1"
+    assert load_lock_settings(target).enabled is False
+
+
+def test_persist_lock_and_config_keeps_lock_when_unchanged(tmp_path: Path) -> None:
+    """Ohne Änderung bleibt die Sperre auf Standard (an)."""
+    target = tmp_path / "recorder.json"
+    config = RecorderConfig(url="http://server:8080", session_token="sitzung-1")
+
+    persist_lock_and_config(
+        config, lock=LockSettings(enabled=False), lock_changed=False, config_file=target
+    )
+
+    assert load_config(target).session_token == "sitzung-1"
+    assert load_lock_settings(target).enabled is True  # Standard, nicht überschrieben
+
+
+def test_device_login_applies_lock_changes() -> None:
+    """Die Geräte-Code-Anmeldung nutzt dieselbe Sperr-Speicherung."""
+    source = (CLIENT_ROOT / "smemo_client" / "onboarding.py").read_text(encoding="utf-8")
+    start = source.index("def _device_login(")
+    block = source[start : start + 1800]
+    assert "persist_lock_and_config" in block
+    assert "lock_changed" in block

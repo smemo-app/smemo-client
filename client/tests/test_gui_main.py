@@ -12,6 +12,7 @@ if str(CLIENT_ROOT) not in sys.path:
     sys.path.insert(0, str(CLIENT_ROOT))
 
 from smemo_client import gui  # noqa: E402
+from smemo_client.applock import LockSettings  # noqa: E402
 from smemo_client.settings import RecorderConfig  # noqa: E402
 
 
@@ -61,6 +62,10 @@ def environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(gui, "config_path", lambda: tmp_path / "recorder.json")
     monkeypatch.setattr(gui, "find_project_root", lambda: None)
     monkeypatch.setattr(gui, "resolve_config", lambda path=None: state["config"])
+    # Standard: Sperre aus, damit die Start-Tests ohne Lock-Dialog laufen.
+    monkeypatch.setattr(
+        gui, "load_lock_settings", lambda path=None: LockSettings(enabled=False)
+    )
     monkeypatch.setattr(
         gui.diagnostics,
         "show_error",
@@ -145,3 +150,76 @@ def test_startup_is_logged(environment, tmp_path: Path) -> None:
     assert "Start: Python" in log
     assert "Tkinter gestartet" in log
     assert "Fenster aufgebaut" in log
+
+
+def test_start_locks_when_session_present(environment, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mit gespeicherter Sitzung verlangt der Start die Anmeldung (App-Sperre)."""
+    _set_config(
+        environment, RecorderConfig(url="http://server:8080", session_token="sitzung")
+    )
+    seen: list[str] = []
+
+    class FakeUnlock:
+        def __init__(self, root, *, config, config_file, lock, reason="", **kwargs) -> None:
+            self.config = config
+            seen.append("shown")
+
+        def show(self):
+            seen.append("unlocked")
+            return self.config
+
+    monkeypatch.setattr(
+        gui, "load_lock_settings", lambda path=None: LockSettings(enabled=True)
+    )
+    monkeypatch.setattr(gui, "UnlockDialog", FakeUnlock)
+
+    assert gui.main([]) == 0
+    assert seen == ["shown", "unlocked"]
+    assert environment["gui"] is not None
+    assert environment["root"].calls == ["withdraw", "deiconify", "mainloop"]
+
+
+def test_start_lock_cancel_exits(environment, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Abbruch an der Sperre beendet den Start ohne Fenster."""
+    _set_config(
+        environment, RecorderConfig(url="http://server:8080", session_token="sitzung")
+    )
+
+    class FakeUnlock:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def show(self):
+            return None
+
+    monkeypatch.setattr(
+        gui, "load_lock_settings", lambda path=None: LockSettings(enabled=True)
+    )
+    monkeypatch.setattr(gui, "UnlockDialog", FakeUnlock)
+
+    assert gui.main([]) == 1
+    assert environment["gui"] is None
+    assert environment["root"].calls == ["withdraw", "destroy"]
+
+
+def test_start_locks_even_without_session(environment, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Auch ohne gespeicherte Sitzung verlangt der Start die Anmeldung."""
+    _set_config(environment, RecorderConfig(url="http://server:8080"))
+    seen: list[str] = []
+
+    class FakeUnlock:
+        def __init__(self, root, *, config, config_file, lock, reason="", **kwargs) -> None:
+            self.config = config
+
+        def show(self):
+            seen.append("unlocked")
+            return self.config
+
+    monkeypatch.setattr(
+        gui, "load_lock_settings", lambda path=None: LockSettings(enabled=True)
+    )
+    monkeypatch.setattr(gui, "UnlockDialog", FakeUnlock)
+
+    assert gui.main([]) == 0
+    assert seen == ["unlocked"]
+    assert environment["gui"] is not None

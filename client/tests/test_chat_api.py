@@ -1,4 +1,4 @@
-"""Chat-Client: API-Aufrufe und Dialog-Struktur (ohne Netz/Tk)."""
+"""Chat-API des Clients: Aufrufe und SSE-Streaming (ohne Netz/Tk)."""
 
 from __future__ import annotations
 
@@ -74,14 +74,6 @@ def test_chat_crud_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
         {"json": {"content": "Hallo", "provider": "", "model": "", "attachments": ["a1"]}},
     )
     assert calls[7] == ("DELETE", "/api/chats/c1", {})
-
-
-def test_chat_dialog_exposes_methods() -> None:
-    pytest.importorskip("tkinter")
-    from smemo_client.chat import ChatDialog
-
-    for name in ("_load_catalog", "_load_chats", "_open_chat", "_send", "_attach", "_new_chat", "_delete_chat", "show"):
-        assert hasattr(ChatDialog, name), name
 
 
 class _FakeStreamResponse:

@@ -46,10 +46,9 @@ from .levels import (
     rms_to_percent,
     system_key,
 )
-from .account import AccountDialog
-from .chat import ChatDialog
+from .applock import load_lock_settings
+from .lockdialog import UnlockDialog
 from .onboarding import RecorderSetupDialog
-from .recordings import RecordingsDialog
 from .recorder import Recorder, RecordOptions
 from .settings import (
     RecorderConfig,
@@ -579,6 +578,10 @@ class SmemoGui:
         self.session_token = self.config.session_token
         # TLS: optionales CA-Bundle (leer = System-Speicher/öffentliche Zertifikate)
         self.ca_bundle = self.config.ca_bundle
+        # App-Sperre (Einstellung in der geschützten Ablage, nicht in recorder.json).
+        self._lock = load_lock_settings(self.config_file)
+        self._locked = False
+        self._last_activity = time.monotonic()
 
         self._events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._mic_options: list[tuple[str | None, str]] = []
@@ -666,15 +669,13 @@ class SmemoGui:
         ttk.Button(header, text="Einstellungen", command=self._open_settings).pack(
             side="right", padx=(0, 6)
         )
-        ttk.Button(header, text="Konto & Sicherheit", command=self._open_account).pack(
-            side="right", padx=(0, 6)
+        self.lock_button = ttk.Button(
+            header, text="Sperren", command=self._lock_now
         )
-        ttk.Button(header, text="Chat", command=self._open_chat).pack(
-            side="right", padx=(0, 6)
-        )
-        ttk.Button(header, text="Aufnahmen", command=self._open_recordings).pack(
-            side="right", padx=(0, 6)
-        )
+        self.lock_button.pack(side="right", padx=(0, 6))
+        ttk.Button(
+            header, text="Konto (online)", command=self._open_account_online
+        ).pack(side="right", padx=(0, 6))
 
         sources_card = self._card(wrap)
         sources_card.pack(fill="x", pady=(14, 0))
@@ -748,6 +749,10 @@ class SmemoGui:
         self._build_controls(wrap)
         self._build_log(wrap)
         self._apply_mode_layout()
+        self._update_lock_button()
+        # Aktivität für die automatische Sperre mitzählen (Tastatur, Klicks, Maus).
+        for sequence in ("<Any-KeyPress>", "<Any-ButtonPress>", "<Motion>"):
+            self.root.bind_all(sequence, self._note_activity, add="+")
 
     def _build_picker(self, parent: tk.Widget, kind: str, label: str) -> None:
         row = tk.Frame(parent, background=self.colors["card"])
@@ -1597,38 +1602,78 @@ class SmemoGui:
             self._log("Anmeldung: keine Sitzung – bitte über „Einstellungen“ anmelden.")
         if self.ca_bundle:
             self._log(f"TLS: eigene CA aus {self.ca_bundle}")
+        # Sperr-Einstellungen können sich im Einstellungen-Dialog geändert haben.
+        self._lock = load_lock_settings(self.config_file)
+        self._update_lock_button()
         self._reconnect()
 
-    def _open_account(self) -> None:
-        """Konto & Sicherheit: Passwort, 2FA, Anmeldeverlauf, Abmelden."""
-        dialog = AccountDialog(
-            self.root,
-            config=self.config,
-            config_file=self.config_file,
-            on_saved=lambda config: self._apply_config(
-                config, reason="Konto aktualisiert"
-            ),
-            on_open_settings=self._open_settings,
-        )
-        dialog.show()
+    def _open_account_online(self) -> None:
+        """Konto & Sicherheit gibt es nur noch online – im Browser öffnen."""
+        url = f"{self.api_url.rstrip('/')}/users"
+        self._log(f"Öffne Konto-Verwaltung im Browser: {url}")
+        try:
+            webbrowser.open(url)
+        except Exception as exc:  # noqa: BLE001 - Browser darf die App nicht beenden
+            self._log(f"Browser konnte nicht geöffnet werden: {exc}")
+            messagebox.showerror(
+                "Browser",
+                "Der Browser konnte nicht geöffnet werden.\n\n"
+                f"Bitte die Seite manuell öffnen:\n{url}",
+            )
 
-    def _open_chat(self) -> None:
-        """Chat: freie Unterhaltung mit dem Modell (verschlüsselt gespeichert)."""
-        dialog = ChatDialog(
-            self.root,
-            config=self.config,
-            config_file=self.config_file,
-        )
-        dialog.show()
+    def _update_lock_button(self) -> None:
+        """Sperren-Knopf nur anbieten, wenn die App-Sperre aktiv ist."""
+        button = getattr(self, "lock_button", None)
+        if button is None:
+            return
+        button.configure(state="normal" if self._lock.enabled else "disabled")
 
-    def _open_recordings(self) -> None:
-        """Aufnahmen: Tags und Favoriten verwalten."""
-        dialog = RecordingsDialog(
-            self.root,
-            config=self.config,
-            config_file=self.config_file,
-        )
-        dialog.show()
+    def _note_activity(self, _event: object = None) -> None:
+        """Aktivität festhalten (Tastatur, Maus) – verschiebt die Auto-Sperre."""
+        self._last_activity = time.monotonic()
+
+    def _check_idle_lock(self) -> None:
+        """Nach der eingestellten Zeit ohne Aktivität die Oberfläche sperren."""
+        if self._closing or self._locked or not self._lock.enabled:
+            return
+        if self._lock.idle_seconds <= 0:
+            return
+        if time.monotonic() - self._last_activity >= self._lock.idle_seconds:
+            self._lock_now(reason="Automatisch gesperrt – bitte neu anmelden.")
+
+    def _lock_now(self, *, reason: str = "") -> None:
+        """Oberfläche sperren; eine laufende Aufnahme läuft im Hintergrund weiter."""
+        if self._closing or self._locked:
+            return
+        if not self._lock.enabled:
+            messagebox.showinfo(
+                "App-Sperre",
+                "Die App-Sperre ist ausgeschaltet.\n\n"
+                "Einschalten unter „Einstellungen“ → „App-Sperre“.",
+            )
+            return
+        self._locked = True
+        self._log("App gesperrt – Anmeldung erforderlich.")
+        try:
+            dialog = UnlockDialog(
+                self.root,
+                config=self.config,
+                config_file=self.config_file,
+                lock=self._lock,
+                reason=reason or "Bitte anmelden, um fortzufahren.",
+            )
+            result = dialog.show()
+        finally:
+            self._locked = False
+        if result is None:
+            self._on_close()
+            return
+        self._note_activity()
+        if result is not self.config:
+            self._apply_config(result, reason="Entsperrt")
+        else:
+            self._log("Entsperrt.")
+            self._schedule_preview()
 
     def _reconnect(self) -> None:
         self._connected = False
@@ -1792,6 +1837,9 @@ class SmemoGui:
             pass
         finally:
             # Immer neu planen: sonst steht die Oberfläche komplett (Timer, Pegel, Log).
+            if not self._closing:
+                # Nach langer Untätigkeit sperren (Aufnahme läuft weiter).
+                self._check_idle_lock()
             if not self._closing:
                 self._poll_job = self.root.after(POLL_MS, self._poll)
 
@@ -1963,6 +2011,7 @@ def _start(options: list[str]) -> int:
     _set_window_icon(root)
 
     first_run = needs_setup(config)
+    just_configured = False
     if first_run or force_settings:
         root.withdraw()
         saved = RecorderSetupDialog(
@@ -1976,9 +2025,31 @@ def _start(options: list[str]) -> int:
                 "nicht aufnehmen."
             )
             return 1
+        just_configured = saved is not None
         config = saved or config
         root.deiconify()
         diagnostics.log(f"Einrichtung gespeichert: {config_file}")
+
+    # App-Sperre: Beim Start anmelden (schützt die gespeicherte Sitzung).
+    # Direkt nach der Einrichtung wurde gerade angemeldet – dann nicht erneut.
+    lock = load_lock_settings(config_file)
+    if not just_configured and lock.enabled and config.url:
+        root.withdraw()
+        diagnostics.log("App-Sperre aktiv – Anmeldung erforderlich.")
+        unlocked = UnlockDialog(
+            root,
+            config=config,
+            config_file=config_file,
+            lock=lock,
+            reason="Bitte anmelden, um Smemo zu entsperren.",
+        ).show()
+        if unlocked is None:
+            root.destroy()
+            diagnostics.log("Entsperren abgebrochen – kein Start.")
+            return 1
+        config = unlocked
+        root.deiconify()
+        diagnostics.log("Start entsperrt.")
 
     SmemoGui(root, preview=preview, config=config, config_file=config_file)
     diagnostics.log("Fenster aufgebaut – Ereignisschleife läuft")

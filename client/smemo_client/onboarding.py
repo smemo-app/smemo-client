@@ -21,6 +21,14 @@ from tkinter import filedialog, ttk
 from typing import Any, Callable
 
 from .api import SmemoApiClient, SmemoApiError
+from .applock import (
+    LockSettings,
+    build_lock_settings,
+    load_lock_settings,
+    lock_settings_changed,
+    save_lock_settings,
+)
+from .devicelogin import DeviceLoginDialog
 from .settings import (
     RecorderConfig,
     config_path,
@@ -150,6 +158,27 @@ def probe_connection(
         api.close()
 
 
+def persist_lock_and_config(
+    config: RecorderConfig,
+    *,
+    lock: LockSettings | None = None,
+    lock_changed: bool = False,
+    config_file: Any = None,
+) -> Path:
+    """Konfiguration (Sitzung) speichern und – falls geändert – die Sperr-Einstellungen.
+
+    Wird sowohl nach dem Passwort-Login (``_save``) als auch nach der
+    Geräte-Code-Anmeldung (``_device_login``) genutzt: Die Browser-Bestätigung
+    gilt damit ebenfalls als Bestätigung für Sperr-Änderungen – so können auch
+    **passwortlose** Konten die Sperre ändern. Beide Schreibvorgänge ergänzen
+    sich in der geschützten Ablage, nichts überschreibt sich.
+    """
+    target = save_config(config, config_file)
+    if lock_changed and lock is not None:
+        save_lock_settings(lock, config_file)
+    return target
+
+
 class RecorderSetupDialog:
     """Modaler Einrichtungsdialog für Adresse und Zugang.
 
@@ -185,6 +214,12 @@ class RecorderSetupDialog:
         # Benutzername noch Passwort geändert wurden (kein erneutes Anmelden).
         self._current_user = current.username
         self._current_session = current.session_token
+        # App-Sperre (liegt in der geschützten Ablage, nicht in recorder.json).
+        self._lock_current = load_lock_settings(self.config_file)
+        self.lock_var = tk.BooleanVar(value=self._lock_current.enabled)
+        self.pin_var = tk.StringVar()
+        self.pin_confirm_var = tk.StringVar()
+        self.clear_pin_var = tk.BooleanVar(value=False)
 
         self._build(first_run=first_run, source=current.source)
 
@@ -298,8 +333,59 @@ class RecorderSetupDialog:
             justify="left",
         ).grid(row=13, column=0, columnspan=2, sticky="w")
 
+        # App-Sperre: schützt die gespeicherte Sitzung beim Start und nach
+        # Inaktivität. Änderungen hier werden mit dem Passwort bestätigt.
+        ttk.Separator(body, orient="horizontal").grid(
+            row=14, column=0, columnspan=2, sticky="we", pady=(12, 6)
+        )
+        ttk.Label(body, text="App-Sperre", font=("Segoe UI Semibold", 11)).grid(
+            row=15, column=0, columnspan=2, sticky="w"
+        )
+        ttk.Checkbutton(
+            body,
+            text="Beim Start und nach Inaktivität sperren (empfohlen)",
+            variable=self.lock_var,
+        ).grid(row=16, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Label(
+            body,
+            text=(
+                "Nach 4 Stunden ohne Aktivität wird gesperrt; eine laufende Aufnahme "
+                "läuft im Hintergrund weiter. Entsperrt wird mit dem Passwort oder – "
+                "falls gesetzt – mit der PIN. Änderungen werden mit dem Passwort oder – "
+                "bei passwortlosen Konten – über die Browser-Anmeldung (Geräte-Code) "
+                "bestätigt; sie lassen sich nicht über eine Datei umgehen."
+            ),
+            wraplength=520,
+            justify="left",
+        ).grid(row=17, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
+        self.pin_state_label = ttk.Label(
+            body,
+            text=(
+                "Aktuell: PIN gesetzt."
+                if self._lock_current.pin_set
+                else "Aktuell: keine PIN gesetzt."
+            ),
+            wraplength=520,
+            justify="left",
+        )
+        self.pin_state_label.grid(row=18, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        ttk.Label(body, text="PIN (optional, min. 6 Ziffern)").grid(
+            row=19, column=0, sticky="w", pady=(6, 2)
+        )
+        self.pin_entry = ttk.Entry(body, textvariable=self.pin_var, show="•", width=42)
+        self.pin_entry.grid(row=19, column=1, sticky="we", pady=(6, 2))
+        ttk.Label(body, text="PIN wiederholen").grid(row=20, column=0, sticky="w", pady=2)
+        ttk.Entry(body, textvariable=self.pin_confirm_var, show="•", width=42).grid(
+            row=20, column=1, sticky="we", pady=2
+        )
+        ttk.Checkbutton(
+            body, text="PIN entfernen", variable=self.clear_pin_var
+        ).grid(row=21, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
         self.status = ttk.Label(body, text="", wraplength=520, justify="left")
-        self.status.grid(row=14, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.status.grid(row=22, column=0, columnspan=2, sticky="w", pady=(10, 0))
 
         hint = {
             "env": "Hinweis: Diese Instanz wurde vom Launcher gestartet – dort gesetzte "
@@ -308,15 +394,19 @@ class RecorderSetupDialog:
         }.get(source, "")
         if hint:
             ttk.Label(body, text=hint, wraplength=520, justify="left").grid(
-                row=15, column=0, columnspan=2, sticky="w", pady=(6, 0)
+                row=23, column=0, columnspan=2, sticky="w", pady=(6, 0)
             )
 
         buttons = ttk.Frame(body)
-        buttons.grid(row=16, column=0, columnspan=2, sticky="e", pady=(16, 0))
+        buttons.grid(row=24, column=0, columnspan=2, sticky="e", pady=(16, 0))
         self.test_button = ttk.Button(buttons, text="Verbindung testen", command=self._test)
         self.test_button.pack(side="left", padx=(0, 8))
         self.save_button = ttk.Button(buttons, text="Speichern", command=self._save)
         self.save_button.pack(side="left", padx=(0, 8))
+        self.device_button = ttk.Button(
+            buttons, text="Mit Geräte-Code anmelden", command=self._device_login
+        )
+        self.device_button.pack(side="left", padx=(0, 8))
         ttk.Button(buttons, text="Abbrechen", command=self._cancel).pack(side="left")
 
         dialog.protocol("WM_DELETE_WINDOW", self._cancel)
@@ -342,7 +432,7 @@ class RecorderSetupDialog:
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
-        for button in (self.test_button, self.save_button):
+        for button in (self.test_button, self.save_button, self.device_button):
             button.configure(state=state)
 
     def _values(self) -> dict[str, str]:
@@ -440,9 +530,81 @@ class RecorderSetupDialog:
 
         self._run(work)
 
+    def _device_login(self) -> None:
+        """Passwortlose Anmeldung: Browser bestätigt den Code, App erhält die Sitzung.
+
+        Die Browser-Bestätigung gilt zugleich als Bestätigung für Änderungen an
+        der App-Sperre – so können auch passwortlose Konten sie ändern.
+        """
+        if self._busy:
+            return
+        try:
+            url = normalize_server_url(self.url_var.get())
+        except ValueError as exc:
+            self._set_status(str(exc), "bad")
+            return
+        try:
+            new_lock, lock_changed = self._lock_values()
+        except ValueError as exc:
+            self._set_status(str(exc), "bad")
+            return
+        config = RecorderConfig(
+            url=url,
+            username=self.user_var.get().strip(),
+            ca_bundle=self.ca_var.get().strip(),
+            encrypt_recordings=bool(self.encrypt_var.get()),
+        )
+        result = DeviceLoginDialog(
+            self._dialog,
+            config=config,
+            config_file=self.config_file,
+            api_factory=self.api_factory,
+        ).show()
+        if result is None:
+            return
+        try:
+            persist_lock_and_config(
+                result,
+                lock=new_lock,
+                lock_changed=lock_changed,
+                config_file=self.config_file,
+            )
+        except OSError as exc:
+            self._set_status(f"Nicht gespeichert: {exc}", "bad")
+            return
+        self.result = result
+        self._dialog.destroy()
+
+    def _lock_values(self) -> tuple[LockSettings, bool]:
+        """Sperr-Einstellungen aus den Feldern lesen (nur im Hauptthread)."""
+        new = build_lock_settings(
+            enabled=bool(self.lock_var.get()),
+            pin=self.pin_var.get(),
+            pin_confirm=self.pin_confirm_var.get(),
+            current=self._lock_current,
+            clear_pin=bool(self.clear_pin_var.get()),
+        )
+        return new, lock_settings_changed(self._lock_current, new)
+
     def _save(self) -> None:
         # Wichtig: Felder hier (Hauptthread) lesen, nicht im Worker.
         values = self._values()
+        try:
+            new_lock, lock_changed = self._lock_values()
+        except ValueError as exc:
+            self._set_status(str(exc), "bad")
+            return
+        # Änderungen an der Sperre werden mit dem Passwort bestätigt: ohne
+        # Passwort bleibt die Sperre unverändert – so lässt sie sich nicht über
+        # eine Konfigurationsdatei umgehen. Passwortlose Konten bestätigen über
+        # „Mit Geräte-Code anmelden“ (Browser-Anmeldung).
+        if lock_changed and not values["password"]:
+            self._set_status(
+                "Sperr-Einstellungen ändern: bitte das Passwort eingeben oder "
+                "„Mit Geräte-Code anmelden“ verwenden (passwortlose Konten).",
+                "bad",
+            )
+            return
 
         def work() -> tuple[str, Any]:
             try:
@@ -452,7 +614,12 @@ class RecorderSetupDialog:
             except Exception as exc:  # noqa: BLE001 - Meldung statt Absturz
                 return "error", str(exc)
             try:
-                save_config(config, self.config_file)
+                persist_lock_and_config(
+                    config,
+                    lock=new_lock,
+                    lock_changed=lock_changed,
+                    config_file=self.config_file,
+                )
             except OSError as exc:
                 return "save", (None, f"Nicht gespeichert: {exc}")
             return "save", (config, "")

@@ -142,6 +142,34 @@ def test_logout_clears_session_even_on_error(monkeypatch: pytest.MonkeyPatch) ->
     assert api.user == {}
 
 
+def test_device_flow_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Geräte-Anmeldung: Start und Abfrage gehen an die richtigen Endpunkte."""
+    api = SmemoApiClient("http://smemo.example.org")
+    calls: list[tuple[str, str, dict[str, object]]] = []
+
+    def request(method: str, path: str, **kwargs: object) -> FakeResponse:
+        calls.append((method, path, kwargs))
+        if path == "/api/auth/device/start":
+            return FakeResponse(
+                {"device_code": "dc", "user_code": "ABCD-EFGH", "interval": 5}
+            )
+        return FakeResponse(
+            {"status": "approved", "token": "sid", "user": {"username": "anna"}}
+        )
+
+    monkeypatch.setattr(api, "_request", request)
+
+    started = api.device_start()
+    assert started["user_code"] == "ABCD-EFGH"
+    result = api.device_poll("dc")
+    assert result["token"] == "sid"
+
+    assert calls == [
+        ("POST", "/api/auth/device/start", {"json": {"client_name": "Smemo Aufnahme"}}),
+        ("POST", "/api/auth/device/token", {"json": {"device_code": "dc"}}),
+    ]
+
+
 def test_headers_send_bearer_without_shared_token() -> None:
     api = SmemoApiClient("http://smemo.example.org", session_token="sid")
     assert api._headers() == {"Authorization": "Bearer sid"}

@@ -178,7 +178,7 @@ python -m smemo_client gui --settings     # Einrichtung/Änderung der Verbindung
 
 Das Fenster (`smemo_client/gui.py`, Tkinter mit Sun-Valley-Design) verbindet sich
 mit dem Backend (startet es in einem Projektordner – Repo `smemo-server` – bei Bedarf über `scripts/start.ps1`), listet Mikrofone,
-Ausgänge und Anwendungen und bietet:
+Ausgänge und Anwendungen und ist **ausschließlich zum Aufnehmen** da:
 
 * **Hinzufügen** von Mikrofonen, **Ausgängen** (Loopback) und **Programmen**
   (Prozess-Audio, nur Windows – erkennt z. B. Teams); mehrere Einträge je Gruppe
@@ -186,10 +186,24 @@ Ausgänge und Anwendungen und bietet:
 * **Pegelanzeige** je Quelle als runder Balken mit Spitzenhalter und dB-Wert
   (Vorhören im Leerlauf, live während der Aufnahme),
 * **Start / Pause / Stopp** inklusive Titel, Sprache, Sprecherzahl und Live-Vorschau,
-* **Konto & Sicherheit** (Knopf im Kopfbereich): Status, Abmelden, Passwort ändern,
-  2FA einrichten/aktivieren/deaktivieren (Secret + URI, QR-Code im Browser) und
-  Anmeldeverlauf – dieselben Konto-Funktionen wie in der Web-App,
+* **Konto (online)** (Knopf im Kopfbereich): öffnet die Konto-Seite `/users` im
+  Browser. Konto, Passwort, 2FA und Anmeldeverlauf gibt es **nur noch online** –
+  dieselben Funktionen wie in der Web-App,
+* **App-Sperre** (Standard **an**): Beim Start und nach **4 Stunden ohne
+  Aktivität** wird die Oberfläche gesperrt; entsperrt wird mit dem Passwort
+  (Benutzername + Passwort, optional 2FA) oder – falls gesetzt – mit einer
+  **PIN** (mindestens 6 Ziffern, verdeckte Eingabe). Eine **laufende Aufnahme
+  läuft dabei im Hintergrund weiter**. Der Knopf **Sperren** sperrt sofort.
+  Ein-/ausschalten und PIN setzen unter **Einstellungen**; jede Änderung wird mit
+  dem Passwort oder – bei passwortlosen Konten – über die Browser-Anmeldung
+  (Geräte-Code) bestätigt und liegt in der geschützten Ablage – sie lässt sich
+  **nicht** über `recorder.json` umgehen,
 * helles/dunkles Design: `SMEMO_GUI_THEME=dark`.
+
+> **Hinweis:** Chat und Aufnahmen-Verwaltung laufen **nur im Browser**. Für ein
+> passwortloses Konto (Passkey) meldet sich die App über einen **Geräte-Code**
+> an: Der Browser erledigt die Passkey-Anmeldung und gibt die Sitzung an die App
+> zurück (siehe unten).
 
 Sprache: „automatisch erkennen“ (Standard), Deutsch, **Schweizerdeutsch (Mundart)**,
 Englisch, Französisch, Italienisch, … `gsw` wird serverseitig auf Deutsch mit

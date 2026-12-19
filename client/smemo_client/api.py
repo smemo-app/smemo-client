@@ -293,6 +293,28 @@ class SmemoApiClient:
             self.session_token = ""
             self.user = {}
 
+    # -- Geräte-Anmeldung (RFC 8628, passwortlos) ----------------------------
+    def device_start(self, client_name: str = "Smemo Aufnahme") -> dict[str, Any]:
+        """Geräte-Anmeldung starten – liefert Code und Bestätigungs-URL.
+
+        Damit kann sich auch ein **passwortloses** Konto anmelden: Der Browser
+        erledigt den Passkey-Login und bestätigt den Code; die App holt die
+        Sitzung anschließend über :meth:`device_poll`.
+        """
+        return self._request(
+            "POST", "/api/auth/device/start", json={"client_name": client_name}
+        ).json()
+
+    def device_poll(self, device_code: str) -> dict[str, Any]:
+        """Status der Geräte-Anmeldung abfragen.
+
+        Liefert ``status`` = ``pending``/``slow_down``/``denied``/``expired``
+        oder – bei Bestätigung – ``approved`` samt ``token`` und ``user``.
+        """
+        return self._request(
+            "POST", "/api/auth/device/token", json={"device_code": device_code}
+        ).json()
+
     # -- Konto & Sicherheit ---------------------------------------------------
     def totp_status(self) -> dict[str, Any]:
         """2FA-Status des eigenen Kontos (``enabled``, ``confirmed_at``)."""
