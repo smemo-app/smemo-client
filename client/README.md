@@ -200,9 +200,12 @@ Ausgänge und Anwendungen und ist **ausschließlich zum Aufnehmen** da:
   Browser. Konto, Passwort, 2FA und Anmeldeverlauf gibt es **nur noch online** –
   dieselben Funktionen wie in der Web-App,
 * **App-Sperre** (Standard **an**): Beim Start und nach **4 Stunden ohne
-  Aktivität** wird die Oberfläche gesperrt; entsperrt wird mit dem Passwort
+  Aktivität** wird die Oberfläche gesperrt; der Fensterinhalt wird dabei
+  **unscharf abgedeckt** (nicht mehr lesbar). Entsperrt wird mit dem Passwort
   (Benutzername + Passwort, optional 2FA) oder – falls gesetzt – mit einer
-  **PIN** (mindestens 6 Ziffern, verdeckte Eingabe). Eine **laufende Aufnahme
+  **PIN** (mindestens 6 Ziffern, verdeckte Eingabe). Zuerst wird gewählt,
+  womit entsperrt werden soll; erst danach erscheint das passende Eingabefeld –
+  PIN- und Passwortfeld sind nie gleichzeitig sichtbar. Eine **laufende Aufnahme
   läuft dabei im Hintergrund weiter**. Der Knopf **Sperren** sperrt sofort.
   Ein-/ausschalten und PIN setzen unter **Einstellungen**; jede Änderung wird mit
   dem Passwort oder – bei passwortlosen Konten – über die Browser-Anmeldung

@@ -1,9 +1,14 @@
 """Sperr-Bildschirm des Aufnahme-Clients (Tkinter).
 
 Erscheint beim Start (wenn eine Anmelde-Sitzung gespeichert ist) und nach
-längerer Inaktivität. Entsperrt wird mit dem **Benutzerkonto** (Benutzername +
-Passwort, optional 2FA) oder – falls eingerichtet – mit der lokalen **PIN**. Die
-PIN-Eingabe ist wie die Passworteingabe verdeckt.
+längerer Inaktivität. Der Inhalt des Aufnahmefensters wird dabei **unscharf**
+abgedeckt (siehe :mod:`smemo_client.lockview`), damit er nicht mehr lesbar ist.
+
+Entsperrt wird entweder mit der lokalen **PIN** (falls eingerichtet) oder über
+das **Benutzerkonto** (Benutzername + Passwort, optional 2FA). Beide Wege sind
+bewusst getrennt: Zuerst wird gewählt, womit entsperrt werden soll; erst danach
+erscheint das passende Eingabefeld. So ist nie sowohl das PIN- als auch das
+Passwortfeld gleichzeitig sichtbar.
 
 Eine laufende Aufnahme ist davon nicht betroffen: Der Aufnahme-Thread läuft im
 Hintergrund weiter, gesperrt wird nur die Oberfläche.
@@ -22,6 +27,7 @@ from .api import SmemoApiClient
 from .applock import MIN_PIN_LENGTH, LockSettings, verify_pin
 from .devicelogin import DeviceLoginDialog
 from .i18n import tr
+from .lockview import BlurOverlay
 from .settings import RecorderConfig, save_config
 
 ApiFactory = Callable[..., SmemoApiClient]
@@ -53,12 +59,20 @@ class UnlockDialog:
         self._busy = False
         self._queue: list[tuple[str, Any]] = []
         self._job: str | None = None
+        self._overlay: BlurOverlay | None = None
+        self._primary: Callable[[], None] | None = None
+        # Ohne PIN gibt es nichts zu wählen – dann direkt das Passwort zeigen.
+        self._initial_page = "choice" if lock.pin_set else "password"
         self._build(root)
 
     # -- Aufbau --------------------------------------------------------------
     def _build(self, root: tk.Tk) -> None:
+        self._root = root
         dialog = tk.Toplevel(root)
         self._dialog = dialog
+        # Erst in ``show()`` anzeigen: So liegt der Dialog beim Aufnehmen des
+        # Fensterinhalts für die Unschärfe-Abdeckung noch nicht im Weg.
+        dialog.withdraw()
         dialog.title(tr("Smemo Aufnahme – gesperrt"))
         dialog.resizable(False, False)
         if root.winfo_viewable():
@@ -71,85 +85,156 @@ class UnlockDialog:
         body.pack(fill="both", expand=True)
         ttk.Label(
             body, text=tr("🔒 Smemo ist gesperrt"), font=("Segoe UI Semibold", 15)
-        ).grid(row=0, column=0, columnspan=2, sticky="w")
+        ).pack(anchor="w")
         ttk.Label(
             body,
             text=self.reason or tr("Bitte anmelden, um fortzufahren."),
             wraplength=440,
             justify="left",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 12))
+        ).pack(anchor="w", pady=(2, 12))
 
-        row = 2
-        self.pin_entry: ttk.Entry | None = None
-        if self.lock.pin_set:
-            ttk.Label(body, text=tr("PIN")).grid(row=row, column=0, sticky="w", pady=3)
-            self.pin_var = tk.StringVar()
-            self.pin_entry = ttk.Entry(
-                body, textvariable=self.pin_var, show="•", width=26
-            )
-            self.pin_entry.grid(row=row, column=1, sticky="we", pady=3)
-            row += 1
-            ttk.Button(
-                body, text=tr("Mit PIN entsperren"), command=self._unlock_pin
-            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(2, 8))
-            row += 1
-            ttk.Separator(body, orient="horizontal").grid(
-                row=row, column=0, columnspan=2, sticky="we", pady=(4, 8)
-            )
-            row += 1
-        else:
-            self.pin_var = tk.StringVar()
-
-        ttk.Label(
-            body, text=tr("Mit Passwort anmelden"), font=("Segoe UI Semibold", 11)
-        ).grid(row=row, column=0, columnspan=2, sticky="w")
-        row += 1
-
-        ttk.Label(body, text=tr("Benutzername")).grid(row=row, column=0, sticky="w", pady=3)
-        self.user_var = tk.StringVar(value=self.config.username)
-        ttk.Entry(body, textvariable=self.user_var, width=32).grid(
-            row=row, column=1, sticky="we", pady=3
-        )
-        row += 1
-
-        ttk.Label(body, text=tr("Passwort")).grid(row=row, column=0, sticky="w", pady=3)
-        self.password_var = tk.StringVar()
-        self.password_entry = ttk.Entry(
-            body, textvariable=self.password_var, show="•", width=32
-        )
-        self.password_entry.grid(row=row, column=1, sticky="we", pady=3)
-        row += 1
-
-        ttk.Label(body, text=tr("2FA-Code (falls aktiviert)")).grid(
-            row=row, column=0, sticky="w", pady=3
-        )
-        self.totp_var = tk.StringVar()
-        ttk.Entry(body, textvariable=self.totp_var, width=32).grid(
-            row=row, column=1, sticky="we", pady=3
-        )
-        row += 1
+        # Die Seiten werden umgeschaltet, damit PIN und Passwort nie zusammen
+        # sichtbar sind: erst wählen, dann das jeweilige Eingabefeld zeigen.
+        self._page_holder = ttk.Frame(body)
+        self._page_holder.pack(fill="both", expand=True)
+        self._pages: dict[str, ttk.Frame] = {
+            "choice": self._build_choice_page(self._page_holder),
+            "pin": self._build_pin_page(self._page_holder),
+            "password": self._build_password_page(self._page_holder),
+        }
 
         self.status = ttk.Label(body, text="", wraplength=440, justify="left")
-        self.status.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        row += 1
+        self.status.pack(anchor="w", pady=(8, 0))
 
-        buttons = ttk.Frame(body)
-        buttons.grid(row=row, column=0, columnspan=2, sticky="e", pady=(14, 0))
+        dialog.protocol("WM_DELETE_WINDOW", self._quit)
+        dialog.bind("<Return>", lambda _event: self._run_primary())
+        dialog.bind("<Escape>", lambda _event: self._quit())
+        self._show_page(self._initial_page, focus=False)
+
+    def _build_choice_page(self, parent: tk.Widget) -> ttk.Frame:
+        """Seite 1: Auswahl des Entsperr-Wegs (PIN oder Passwort)."""
+        page = ttk.Frame(parent)
+        ttk.Label(
+            page, text=tr("Wie möchtest du entsperren?"), font=("Segoe UI Semibold", 11)
+        ).pack(anchor="w", pady=(0, 10))
+        if self.lock.pin_set:
+            ttk.Button(
+                page,
+                text=tr("Mit PIN entsperren"),
+                width=32,
+                command=lambda: self._show_page("pin"),
+            ).pack(anchor="w", pady=3)
+        ttk.Button(
+            page,
+            text=tr("Mit Passwort anmelden"),
+            width=32,
+            command=lambda: self._show_page("password"),
+        ).pack(anchor="w", pady=3)
+        ttk.Button(page, text=tr("Beenden"), width=32, command=self._quit).pack(
+            anchor="w", pady=(12, 0)
+        )
+        return page
+
+    def _build_pin_page(self, parent: tk.Widget) -> ttk.Frame:
+        """Seite 2a: nur die PIN-Eingabe (verdeckt)."""
+        page = ttk.Frame(parent)
+        ttk.Label(page, text=tr("PIN"), font=("Segoe UI Semibold", 11)).pack(anchor="w")
+        self.pin_var = tk.StringVar()
+        self.pin_entry = ttk.Entry(page, textvariable=self.pin_var, show="•", width=26)
+        self.pin_entry.pack(anchor="w", pady=(4, 0))
+        buttons = ttk.Frame(page)
+        buttons.pack(anchor="w", pady=(10, 0))
+        ttk.Button(buttons, text=tr("Entsperren"), command=self._unlock_pin).pack(
+            side="left"
+        )
+        ttk.Button(
+            buttons, text=tr("Zurück"), command=lambda: self._show_page("choice")
+        ).pack(side="left", padx=(8, 0))
+        return page
+
+    def _build_password_page(self, parent: tk.Widget) -> ttk.Frame:
+        """Seite 2b: nur die Konto-Anmeldung (Passwort, optional 2FA)."""
+        page = ttk.Frame(parent)
+        ttk.Label(
+            page, text=tr("Mit Passwort anmelden"), font=("Segoe UI Semibold", 11)
+        ).pack(anchor="w")
+        grid = ttk.Frame(page)
+        grid.pack(anchor="w", pady=(6, 0))
+        ttk.Label(grid, text=tr("Benutzername")).grid(
+            row=0, column=0, sticky="w", pady=3, padx=(0, 8)
+        )
+        self.user_var = tk.StringVar(value=self.config.username)
+        ttk.Entry(grid, textvariable=self.user_var, width=32).grid(
+            row=0, column=1, sticky="we", pady=3
+        )
+        ttk.Label(grid, text=tr("Passwort")).grid(
+            row=1, column=0, sticky="w", pady=3, padx=(0, 8)
+        )
+        self.password_var = tk.StringVar()
+        self.password_entry = ttk.Entry(
+            grid, textvariable=self.password_var, show="•", width=32
+        )
+        self.password_entry.grid(row=1, column=1, sticky="we", pady=3)
+        ttk.Label(grid, text=tr("2FA-Code (falls aktiviert)")).grid(
+            row=2, column=0, sticky="w", pady=3, padx=(0, 8)
+        )
+        self.totp_var = tk.StringVar()
+        ttk.Entry(grid, textvariable=self.totp_var, width=32).grid(
+            row=2, column=1, sticky="we", pady=3
+        )
+        buttons = ttk.Frame(page)
+        buttons.pack(anchor="w", pady=(10, 0))
         self.login_button = ttk.Button(
             buttons, text=tr("Anmelden"), command=self._unlock_password
         )
-        self.login_button.pack(side="left", padx=(0, 8))
+        self.login_button.pack(side="left")
         self.device_button = ttk.Button(
-            buttons, text=tr("Im Browser anmelden (Geräte-Code)"), command=self._device_login
+            buttons,
+            text=tr("Im Browser anmelden (Geräte-Code)"),
+            command=self._device_login,
         )
-        self.device_button.pack(side="left", padx=(0, 8))
-        ttk.Button(buttons, text=tr("Beenden"), command=self._quit).pack(side="left")
+        self.device_button.pack(side="left", padx=(8, 0))
+        if self.lock.pin_set:
+            ttk.Button(
+                buttons, text=tr("Zurück"), command=lambda: self._show_page("choice")
+            ).pack(side="left", padx=(8, 0))
+        return page
 
-        dialog.protocol("WM_DELETE_WINDOW", self._quit)
-        dialog.bind("<Return>", lambda _event: self._unlock_password())
-        dialog.bind("<Escape>", lambda _event: self._quit())
-        dialog.update_idletasks()
+    # -- Seitenwechsel -------------------------------------------------------
+    def _show_page(self, name: str, *, focus: bool = True) -> None:
+        """Eine der Seiten anzeigen („choice“, „pin“ oder „password“)."""
+        if self._busy:
+            return
+        for page in self._pages.values():
+            page.pack_forget()
+        self._pages[name].pack(fill="both", expand=True)
+        self._set_status("")
+        if name == "pin":
+            self._primary = self._unlock_pin
+            target: tk.Widget | None = self.pin_entry
+        elif name == "password":
+            self._primary = self._unlock_password
+            target = self.password_entry
+        else:
+            self._primary = None
+            target = None
+        if focus and target is not None:
+            try:
+                target.focus_set()
+            except tk.TclError:
+                pass
+        self._center()
+
+    def _run_primary(self) -> None:
+        """Enter löst die Hauptaktion der aktuellen Seite aus."""
+        if self._primary is not None:
+            self._primary()
+
+    def _center(self) -> None:
+        """Dialog mittig (leicht oberhalb der Mitte) setzen – Größe bleibt."""
+        dialog = self._dialog
         try:
+            dialog.update_idletasks()
             width = dialog.winfo_reqwidth()
             height = dialog.winfo_reqheight()
             x = max(0, (dialog.winfo_screenwidth() - width) // 2)
@@ -157,10 +242,6 @@ class UnlockDialog:
             dialog.geometry(f"+{x}+{y}")
         except tk.TclError:
             pass
-        if self.pin_entry is not None:
-            self.pin_entry.focus_set()
-        else:
-            self.password_entry.focus_set()
 
     # -- Verhalten -----------------------------------------------------------
     def _set_status(self, text: str, *, bad: bool = False) -> None:
@@ -288,30 +369,71 @@ class UnlockDialog:
         self._result = None
         self._dialog.destroy()
 
+    # -- Sperr-Hintergrund ---------------------------------------------------
+    def _start_overlay(self) -> BlurOverlay | None:
+        """Aufnahmefenster hinter dem Sperr-Bildschirm unscharf abdecken.
+
+        Beim Start ist das Fenster **ausgeblendet** (``withdrawn``) – dann gibt es
+        nichts zu verdecken und es wird auch keine Abdeckung nachgeholt (sie würde
+        sonst nach dem Entsperren das frische Fenster überdecken). Ist das Fenster
+        nur minimiert, legt die Abdeckung sich an, sobald es wieder erscheint.
+        """
+        try:
+            if str(self._root.state()) == "withdrawn":
+                return None
+        except Exception:  # noqa: BLE001 - ohne Fensterzustand überspringen
+            return None
+        try:
+            overlay = BlurOverlay(self._root, keep_above=self._dialog)
+            overlay.show()
+        except Exception:  # noqa: BLE001 - Sperren darf nie daran scheitern
+            return None
+        if overlay.active:
+            return overlay
+        overlay.close()
+        return None
+
+    def _close_overlay(self) -> None:
+        overlay = self._overlay
+        self._overlay = None
+        if overlay is None:
+            return
+        try:
+            overlay.close()
+        except Exception:  # noqa: BLE001 - Aufräumen darf nicht werfen
+            pass
+
+    # -- Anzeige -------------------------------------------------------------
     def show(self) -> RecorderConfig | None:
-        # Erst sichtbar werden, dann greifen (``grab_set`` scheitert sonst auf
-        # einem noch nicht abgebildeten Fenster – unter ``pythonw`` ein stiller
-        # Abbruch).
+        # Fensterinhalt hinter dem Sperr-Bildschirm verdecken (unscharf).
+        self._overlay = self._start_overlay()
         try:
-            self._dialog.deiconify()
-            self._dialog.lift()
-            self._dialog.attributes("-topmost", True)
-            self._dialog.update_idletasks()
-            self._dialog.wait_visibility()
-            self._dialog.focus_force()
-        except tk.TclError:
-            pass
-        try:
-            self._dialog.after(
-                300, lambda: self._dialog.attributes("-topmost", False)
-            )
-        except tk.TclError:
-            pass
-        try:
-            self._dialog.grab_set()
-        except tk.TclError:
-            pass
-        self._dialog.wait_window()
+            # Erst sichtbar werden, dann greifen (``grab_set`` scheitert sonst auf
+            # einem noch nicht abgebildeten Fenster – unter ``pythonw`` ein
+            # stiller Abbruch). Der Sperr-Bildschirm liegt über der Abdeckung.
+            try:
+                self._dialog.deiconify()
+                self._dialog.lift()
+                self._dialog.attributes("-topmost", True)
+                self._dialog.update_idletasks()
+                self._dialog.wait_visibility()
+                self._dialog.focus_force()
+            except tk.TclError:
+                pass
+            try:
+                self._dialog.after(
+                    300, lambda: self._dialog.attributes("-topmost", False)
+                )
+            except tk.TclError:
+                pass
+            try:
+                self._dialog.grab_set()
+            except tk.TclError:
+                pass
+            self._show_page(self._initial_page)
+            self._dialog.wait_window()
+        finally:
+            self._close_overlay()
         return self._result
 
 

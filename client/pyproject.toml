@@ -21,6 +21,9 @@ dependencies = [
     "soundcard>=0.4.3; sys_platform == 'win32' or sys_platform == 'linux'",
     # Modernes Tk-Design (Sun Valley). Fehlt es, nutzt die GUI ihr Flat-Fallback.
     "sv-ttk>=2.6",
+    # Unscharfer Sperr-Bildschirm (Fensterinhalt beim Sperren verwischen).
+    # Fehlt Pillow, wird das Fenster stattdessen dunkel abgedeckt.
+    "Pillow>=10.0",
 ]
 
 [project.optional-dependencies]

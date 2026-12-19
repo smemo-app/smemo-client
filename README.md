@@ -88,8 +88,11 @@ python -m smemo_client upload C:\pfad\meeting.m4a --title "Kunde XY"
 - **Passwortlose Konten (Passkey)**: Anmeldung per **Geräte-Code** – die App
   zeigt einen Code, der Browser bestätigt ihn nach der Passkey-Anmeldung
 - **App-Sperre** (Standard an): Beim Start und nach 4 h ohne Aktivität wird
-  gesperrt (Passwort oder optional PIN, min. 6 Ziffern); eine laufende Aufnahme
-  läuft weiter. Konto, 2FA und Passwort gibt es **nur online** im Browser
+  gesperrt; der Fensterinhalt wird unscharf abgedeckt. Entsperrt wird mit dem
+  Passwort oder – optional – mit einer PIN (min. 6 Ziffern); zuerst wird der
+  Entsperr-Weg gewählt, damit PIN- und Passwortfeld nie gleichzeitig sichtbar
+  sind. Eine laufende Aufnahme läuft weiter. Konto, 2FA und Passwort gibt es
+  **nur online** im Browser
 - `SMEMO_API` / `SMEMO_USER` (Umgebung) haben Vorrang vor `recorder.json`
 
 Gespeichert wird unter `%APPDATA%\Smemo\recorder.json` (Windows),
