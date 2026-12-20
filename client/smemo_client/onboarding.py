@@ -51,6 +51,7 @@ from .settings import (
     save_config,
 )
 from .theme import THEME_CODES, normalize_theme, theme_labels
+from typing import Any
 
 ApiFactory = Callable[..., SmemoApiClient]
 
@@ -266,6 +267,24 @@ class RecorderSetupDialog:
         self.pin_var = tk.StringVar()
         self.pin_confirm_var = tk.StringVar()
         self.clear_pin_var = tk.BooleanVar(value=False)
+
+        # STT-Einstellungen (können per API on-the-fly geändert werden)
+        self._stt_settings_dirty = False
+        self.stt_vad_min_silence_ms = tk.IntVar(
+            value=self._preferences.get("whisper_vad_min_silence_ms", 500)
+        )
+        self.stt_vad_speech_pad_ms = tk.IntVar(
+            value=self._preferences.get("whisper_vad_speech_pad_ms", 200)
+        )
+        self.stt_refine = tk.BooleanVar(
+            value=self._preferences.get("stt_refine", False)
+        )
+        self.stt_postprocess = tk.BooleanVar(
+            value=self._preferences.get("stt_postprocess", False)
+        )
+        self.stt_language = tk.StringVar(
+            value=self._preferences.get("whisper_language", "")
+        )
 
         self._build(first_run=first_run, source=current.source)
 
@@ -494,6 +513,51 @@ class RecorderSetupDialog:
         self.status = ttk.Label(body, text="", wraplength=520, justify="left")
         self.status.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
         row += 1
+        # --- STT-Einstellungen (on-the-fly per API änderbar) ---
+        ttk.Separator(body, orient="horizontal").grid(
+            row=row, column=0, columnspan=2, sticky="we", pady=(6, 3)
+        )
+        row += 1
+        ttk.Label(body, text=tr("Spracherkennung-Einstellungen")).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(3, 0)
+        )
+        row += 1
+        ttk.Label(body, text=tr("VAD: Minimale Stille (ms)")).grid(
+            row=row, column=0, sticky="w", pady=2
+        )
+        ttk.Entry(body, textvariable=self.stt_vad_min_silence_ms, width=8).grid(
+            row=row, column=1, sticky="w", pady=2
+        )
+        row += 1
+        ttk.Label(body, text=tr("VAD: Sprach-Padding (ms)")).grid(
+            row=row, column=0, sticky="w", pady=2
+        )
+        ttk.Entry(body, textvariable=self.stt_vad_speech_pad_ms, width=8).grid(
+            row=row, column=1, sticky="w", pady=2
+        )
+        row += 1
+        ttk.Checkbutton(
+            body, text=tr("Zweiten Transkriptions-Durchgang aktivieren (refine)"),
+            variable=self.stt_refine,
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=2)
+        row += 1
+        ttk.Checkbutton(
+            body, text=tr("LLM-Nachbearbeitung nach Transkription aktivieren"),
+            variable=self.stt_postprocess,
+        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=2)
+        row += 1
+        ttk.Label(body, text=tr("Sprache")).grid(row=row, column=0, sticky="w", pady=2)
+        ttk.Combobox(
+            body,
+            textvariable=self.stt_language,
+            values=["", "de", "en"],
+            state="readonly",
+            width=6,
+        ).grid(row=row, column=1, sticky="w", pady=2)
+        row += 1
+        # -----------------------------------------------------
+        self.status.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        row += 1
         # Fortschritt für das Verschlüsseln/Entschlüsseln vorhandener Aufnahmen.
         self.progress = ttk.Progressbar(
             body, mode="determinate", maximum=100, length=520
@@ -571,7 +635,7 @@ class RecorderSetupDialog:
         ):
             button.configure(state=state)
 
-    def _values(self) -> dict[str, str]:
+    def _values(self) -> dict[str, Any]:
         """Eingabefelder **im Hauptthread** lesen.
 
         Tk-Variablen dürfen nur aus dem Thread gelesen werden, der Tk erzeugt hat –
@@ -585,7 +649,9 @@ class RecorderSetupDialog:
             if username and username == self._current_user and not self.password_var.get()
             else ""
         )
-        return {
+        # Sammle alle Einstellungen – STT-Einstellungen markieren als "dirty",
+        # damit sie per API gesendet werden.
+        values: dict[str, Any] = {
             "url": self.url_var.get(),
             "username": username,
             "password": self.password_var.get(),
@@ -593,7 +659,19 @@ class RecorderSetupDialog:
             "ca_bundle": self.ca_var.get(),
             "encrypt_recordings": bool(self.encrypt_var.get()),
             "session_token": session,
+            # STT-Einstellungen (per PATCH an den Server senden)
+            "whisper_vad_min_silence_ms": self.stt_vad_min_silence_ms.get(),
+            "whisper_vad_speech_pad_ms": self.stt_vad_speech_pad_ms.get(),
+            "stt_refine": self.stt_refine.get(),
+            "stt_postprocess": self.stt_postprocess.get(),
+            "whisper_language": self.stt_language.get(),
         }
+        self._stt_settings_dirty = any(
+            values.get(k) != self._preferences.get(k) for k in
+            ("whisper_vad_min_silence_ms", "whisper_vad_speech_pad_ms",
+             "stt_refine", "stt_postprocess", "whisper_language")
+        )
+        return values
 
     def _choose_ca(self) -> None:
         """CA-Datei auswählen – nur bei eigenem Server-Zertifikat nötig."""
@@ -735,7 +813,7 @@ class RecorderSetupDialog:
         # Änderungen an der Sperre werden mit dem Passwort bestätigt: ohne
         # Passwort bleibt die Sperre unverändert – so lässt sie sich nicht über
         # eine Konfigurationsdatei umgehen. Passwortlose Konten bestätigen über
-        # „Mit Geräte-Code anmelden“ (Browser-Anmeldung).
+        # "Mit Geräte-Code anmelden" (Browser-Anmeldung).
         if lock_changed and not values["password"]:
             self._set_status(
                 tr(
@@ -757,6 +835,21 @@ class RecorderSetupDialog:
         # Darstellung (Sprache/Design) speichern – gilt auch ohne neue Verbindung.
         self._save_appearance()
 
+        # STT-Einstellungen per API on-the-fly aktualisieren, wenn sie sich
+        # geändert haben (vor dem eigentlichen Speichern, damit der Server die
+        # neuen Werte bereits beim nächsten Einsatz bereithält).
+        stt_patch_payload: dict[str, Any] = {}
+        if self._stt_settings_dirty:
+            stt_patch_payload = {
+                "whisper_vad_min_silence_ms": self.stt_vad_min_silence_ms.get(),
+                "whisper_vad_speech_pad_ms": self.stt_vad_speech_pad_ms.get(),
+                "stt_refine": self.stt_refine.get(),
+                "stt_postprocess": self.stt_postprocess.get(),
+                "whisper_language": self.stt_language.get() or None,
+            }
+            # Filtere None-Werte und leere Strings heraus
+            stt_patch_payload = {k: v for k, v in stt_patch_payload.items() if v is not None and v != ""}
+
         def work() -> tuple[str, Any]:
             try:
                 config = build_config(**values, api_factory=self.api_factory)
@@ -776,6 +869,14 @@ class RecorderSetupDialog:
                     None,
                     tr("Nicht gespeichert: {error}").format(error=exc),
                 )
+            # STT-Einstellungen per API nachschärfen (sollte nicht blockieren)
+            if stt_patch_payload and self.api_factory is not None:
+                try:
+                    api: SmemoApiClient = self.api_factory()
+                    api.patch_settings(stt_patch_payload)
+                except Exception:
+                    # API-Fehler dürfen das Speichern nicht verhindern.
+                    pass
             return "save", (config, "")
 
         self._run(work)

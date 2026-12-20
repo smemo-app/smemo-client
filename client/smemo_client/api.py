@@ -451,6 +451,19 @@ class SmemoApiClient:
             .get("tags", [])
         )
 
+    def patch_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Sende partielle Einstellungen an den Server (Admin-only, PATCH /api/settings).
+
+        Es werden nur die im payload enthaltenen Schlüssel aktualisiert; andere
+        bleiben unverändert. Typische Felder sind:
+        - whisper_vad_min_silence_ms
+        - whisper_vad_speech_pad_ms
+        - stt_refine
+        - stt_postprocess
+        - whisper_language
+        """
+        return self._request("PATCH", "/api/settings", json=payload).json()
+
     def update_session(self, session_id: str, **fields: Any) -> dict[str, Any]:
         """Beliebige Felder einer Aufnahme ändern (z. B. ``title``, ``favorite``)."""
         return self._request("PATCH", f"/api/sessions/{session_id}", json=fields).json()
